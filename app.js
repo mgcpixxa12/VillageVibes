@@ -1,10 +1,10 @@
-import {createLinksTool} from "./links-tool.js?v=305";
-import {createEvents} from "./events-tool.js?v=305";
-import {createVillageForms} from "./village-forms.js?v=305";
-import {createHuddle} from "./huddle.js?v=305";
-import {createWorkspace} from "./onboarding-workspace.js?v=305";
-import {CONTENT} from "./onboarding-content.js?v=305";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=305";
+import {createLinksTool} from "./links-tool.js?v=306";
+import {createEvents} from "./events-tool.js?v=306";
+import {createVillageForms} from "./village-forms.js?v=306";
+import {createHuddle} from "./huddle.js?v=306";
+import {createWorkspace} from "./onboarding-workspace.js?v=306";
+import {CONTENT} from "./onboarding-content.js?v=306";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=306";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -46,7 +46,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v305-huddle-compact-reports";
+const VV_APP_VERSION = "v306-huddle-locations";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
