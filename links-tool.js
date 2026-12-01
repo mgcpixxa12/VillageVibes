@@ -1,4 +1,4 @@
-import {collection,doc,addDoc,updateDoc,deleteDoc,getDocs,query,where,onSnapshot,serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js';
+import {collection,doc,addDoc,updateDoc,deleteDoc,getDocs,query,where,onSnapshot,serverTimestamp} from './firebase-monitor.js?v=308';
 
 export function createLinksTool({db,session,users,schoolIds,schoolName,notify,pageShell,escapeHtml,toast}){
   let mine=[],shared=[],modal=null,unsubs=[],active=false,school='',dragged=null;

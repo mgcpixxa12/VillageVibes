@@ -1,10 +1,11 @@
-import {createLinksTool} from "./links-tool.js?v=307";
-import {createEvents} from "./events-tool.js?v=307";
-import {createVillageForms} from "./village-forms.js?v=307";
-import {createHuddle} from "./huddle.js?v=307";
-import {createWorkspace} from "./onboarding-workspace.js?v=307";
-import {CONTENT} from "./onboarding-content.js?v=307";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=307";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=308";
+import {createLinksTool} from "./links-tool.js?v=308";
+import {createEvents} from "./events-tool.js?v=308";
+import {createVillageForms} from "./village-forms.js?v=308";
+import {createHuddle} from "./huddle.js?v=308";
+import {createWorkspace} from "./onboarding-workspace.js?v=308";
+import {CONTENT} from "./onboarding-content.js?v=308";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=308";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -34,7 +35,7 @@ import {
   where,
   orderBy,
   serverTimestamp, arrayUnion, runTransaction
-} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+} from "./firebase-monitor.js?v=308";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -46,7 +47,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v307-huddle-gallery";
+const VV_APP_VERSION = "v308-firebase-monitor";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -7499,6 +7500,7 @@ function renderCampusDiscussionDetail(d,canManage) {
 }
 
 function renderSystemAdmin() {
+  configureMonitor(()=>state.currentView,()=>isSystemAdmin(state.session));
   state.currentView = "systemAdmin";
   if (!canUseSystemAdmin(state.session)) {
     renderHome();
@@ -7517,9 +7519,11 @@ function renderSystemAdmin() {
         <button class="${state.adminTab === "moneyRequests" ? "active" : ""}" data-tab="moneyRequests">Money Requests</button>
         <button class="${state.adminTab === "campusCares" ? "active" : ""}" data-tab="campusCares">Campus Cares</button>
         <button class="${state.adminTab === "notifications" ? "active" : ""}" data-tab="notifications">Notifications</button>
+        ${isSystemAdmin(state.session)?`<button data-tab="firebaseMonitor" class="${state.adminTab === "firebaseMonitor" ? "active" : ""}">Firebase Monitor</button>`:""}
         <button class="${state.adminTab === "branding" ? "active" : ""}" data-tab="branding">Branding</button>
       </div>
 
+      ${state.adminTab === "firebaseMonitor" && isSystemAdmin(state.session) ? monitorHTML() : ""}
       ${state.adminTab === "schools" ? `
         <div class="actions" style="justify-content:flex-start;">
           <button data-modal="addSchool">Add New School</button>
@@ -11170,7 +11174,7 @@ if (editRoleId) {
   if (tab) {
     await withAppLoading("Loading System Admin tab...", async () => {
       state.adminTab = tab;
-      await refreshAdminDataForNavigation();
+      if(tab !== "firebaseMonitor") await refreshAdminDataForNavigation();
       renderSystemAdmin();
     });
     return;
@@ -12431,3 +12435,5 @@ for (const [eventName,handler] of [['dragstart','dragstart'],['dragover','dragov
     if(handled)e.stopImmediatePropagation();
   },true);
 }
+
+configureMonitor(()=>state.currentView,()=>isSystemAdmin(state.session));
