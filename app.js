@@ -1,10 +1,10 @@
-import {createLinksTool} from "./links-tool.js?v=306";
-import {createEvents} from "./events-tool.js?v=306";
-import {createVillageForms} from "./village-forms.js?v=306";
-import {createHuddle} from "./huddle.js?v=306";
-import {createWorkspace} from "./onboarding-workspace.js?v=306";
-import {CONTENT} from "./onboarding-content.js?v=306";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=306";
+import {createLinksTool} from "./links-tool.js?v=307";
+import {createEvents} from "./events-tool.js?v=307";
+import {createVillageForms} from "./village-forms.js?v=307";
+import {createHuddle} from "./huddle.js?v=307";
+import {createWorkspace} from "./onboarding-workspace.js?v=307";
+import {CONTENT} from "./onboarding-content.js?v=307";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=307";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -46,7 +46,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v306-huddle-locations";
+const VV_APP_VERSION = "v307-huddle-gallery";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -12368,7 +12368,7 @@ const eventsTool = createEvents({db,collection,doc,getDocs,addDoc,updateDoc,dele
 const villageForms = createVillageForms({db,collection,doc,getDocs,getDoc,setDoc,updateDoc,deleteDoc,esc:escapeHtml,user:()=>state.session,users:()=>state.users,name:getUserUsedName,schools:()=>state.schools,canManage:()=>hasFullDevAccess(state.session)||getUserRoleKeys(state.session).some(r=>['leader','lead','doso','owner','admin','systemadmin','dev'].includes(String(r).toLowerCase())),shell:()=>{$app.innerHTML=pageShell('<section id="village-forms-root"></section><div id="huddle-toast" role="status"></div>');},toast:showToast,
   notify:(event,f)=>{const ids=event==="response"?[f.createdBy,...(f.collaborators||[]).map(c=>c.id)]:event==="published"?[...(f.audienceIds||[]),...(f.collaborators||[]).map(c=>c.id)]:[...(f.collaborators||[]).map(c=>c.id)];return notifyParticipants("villageForms",ids,event==="response"?"New form response":event==="published"?"Form published":"Form collaboration invitation",event==="response"?`A response was submitted to ${f.title}.`:`${f.title} is ready in Village Forms.`,f.schoolIds||[],"forms");}
 });
-const huddle = createHuddle({isSystemAdmin:()=>isSystemAdmin(state.session),db,collection,doc,getDocs,getDoc,setDoc,updateDoc,query,where,runTransaction,onSnapshot,deleteDoc,esc:escapeHtml,user:()=>state.session,users:()=>state.users,name:getUserUsedName,schools:()=>state.schools,locations:()=>state.campusCareLocations,schoolName:getSchoolNameById,legacy:()=>state.campusCareDiscussions.filter(d=>campusDiscussionInUserScope(d)),compress:compressDiscussionImage,timestamp:serverTimestamp,assignable:(u,s)=>userSchoolMatchesScope([s],u)&&(hasToolPermission(u,'campusCares','assigned')||hasToolPermission(u,'campusCares','manage')),can:k=>{const defaults=hasViewedRole(state.session,k==='approve'?['doso','owner','admin','systemadmin','dev']:['leader','lead','doso','owner','admin','systemadmin','dev']);const r=state.roles.find(r=>getUserRoleKeys(getViewedRoleUser(state.session)).includes(normalizeRoleKey(r.key)));return defaults&&(!r?.permissions?.huddle?.[k]||hasToolPermission(state.session,'huddle',k));},prepare:async()=>{await Promise.all([loadAllUsers(),loadCampusCaresAdmin(),loadCampusCareDiscussions()]);},shell:()=>{$app.innerHTML=pageShell('<section id="huddle-root" class="card"></section><div id="huddle-toast" role="status"></div>');},notify:(event,h,ids)=>notifyParticipants("huddle",ids,event==="new"?"New Huddle":event==="proposal"?"New Huddle proposal":event==="approval"?"Huddle decision":"Huddle update",`An update is available in ${h.title}.`,h.schoolIds||[],"open"),
+const huddle = createHuddle({galleryPhotos:async schoolIds=>{const permitted=allowedSchoolIds().filter(id=>schoolIds.map(String).includes(String(id)));if(!permitted.length)return [];const snap=await getDocs(collection(db,'appGalleryImages'));return snap.docs.map(d=>({id:d.id,...d.data()})).filter(p=>permitted.includes(p.schoolId)&&typeof p.dataUrl==='string'&&p.dataUrl.startsWith('data:image/')).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));},isSystemAdmin:()=>isSystemAdmin(state.session),db,collection,doc,getDocs,getDoc,setDoc,updateDoc,query,where,runTransaction,onSnapshot,deleteDoc,esc:escapeHtml,user:()=>state.session,users:()=>state.users,name:getUserUsedName,schools:()=>state.schools,locations:()=>state.campusCareLocations,schoolName:getSchoolNameById,legacy:()=>state.campusCareDiscussions.filter(d=>campusDiscussionInUserScope(d)),compress:compressDiscussionImage,timestamp:serverTimestamp,assignable:(u,s)=>userSchoolMatchesScope([s],u)&&(hasToolPermission(u,'campusCares','assigned')||hasToolPermission(u,'campusCares','manage')),can:k=>{const defaults=hasViewedRole(state.session,k==='approve'?['doso','owner','admin','systemadmin','dev']:['leader','lead','doso','owner','admin','systemadmin','dev']);const r=state.roles.find(r=>getUserRoleKeys(getViewedRoleUser(state.session)).includes(normalizeRoleKey(r.key)));return defaults&&(!r?.permissions?.huddle?.[k]||hasToolPermission(state.session,'huddle',k));},prepare:async()=>{await Promise.all([loadAllUsers(),loadCampusCaresAdmin(),loadCampusCareDiscussions()]);},shell:()=>{$app.innerHTML=pageShell('<section id="huddle-root" class="card"></section><div id="huddle-toast" role="status"></div>');},notify:(event,h,ids)=>notifyParticipants("huddle",ids,event==="new"?"New Huddle":event==="proposal"?"New Huddle proposal":event==="approval"?"Huddle decision":"Huddle update",`An update is available in ${h.title}.`,h.schoolIds||[],"open"),
 toast:m=>{const t=document.getElementById('huddle-toast');if(t){t.textContent=m;setTimeout(()=>{t.textContent=''},5000);}}});
 
 
