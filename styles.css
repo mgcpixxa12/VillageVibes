@@ -6641,3 +6641,16 @@ body {
 .huddle-location-filter{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;font-weight:600}.huddle-location-filter select{width:auto;min-width:145px;max-width:100%}.huddle-report-location>h3{background:#2f6f63;color:white;padding:7px 10px;margin:8px 0 0;border-bottom:2px solid #e7b85f;border-radius:4px 4px 0 0}
 
 .huddle-gallery-dialog{width:min(760px,94vw);max-height:85vh;overflow:auto}.huddle-gallery-dialog [data-hg-tiles]{display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:10px;margin:12px 0}.huddle-gallery-tile{display:flex;flex-direction:column;gap:5px;border:1px solid #aaa6;border-radius:8px;padding:6px;cursor:pointer}.huddle-gallery-tile img{width:100%;height:105px;object-fit:contain}.huddle-gallery-tile span{font-size:12px}.huddle-gallery-tile:has(input:checked){outline:2px solid #2f6f63}.huddle-upload{flex-wrap:wrap}
+
+/* v309 Camera gallery */
+.vv-gallery-page .vv-gallery-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:16px;padding-bottom:18px}
+.vv-gallery-page .vv-gallery-tile{overflow:visible;border-radius:16px;box-shadow:0 3px 12px #24312f12;position:relative;transition:box-shadow .15s;border:1px solid #dce6dc}
+.vv-gallery-page .vv-gallery-tile:has(details[open]){z-index:22}
+.vv-gallery-page .vv-photo-selected{outline:2px solid #2f6f63;outline-offset:2px}
+.vv-photo-frame{position:relative;border-radius:15px 15px 0 0;overflow:hidden;background:#e9efeb}
+.vv-gallery-page .vv-photo-frame>img{height:auto;aspect-ratio:4/3;object-fit:cover}
+.vv-photo-select,.vv-photo-huddle{position:absolute;top:9px;display:grid;place-items:center;width:32px;height:32px;background:#fff;border-radius:9px;box-shadow:0 2px 8px #0003;margin:0;padding:0}
+.vv-photo-select{left:9px;cursor:pointer}.vv-photo-select input{width:18px;height:18px;margin:0;accent-color:#2f6f63}.vv-photo-huddle{right:9px}.vv-gallery-tile .vv-photo-huddle img{width:24px;height:24px;object-fit:contain}
+.vv-gallery-page .vv-gallery-tile-footer{padding:9px 12px;min-height:48px}.vv-photo-category{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit}
+.vv-photo-menu{position:relative;flex:none}.vv-photo-menu summary{list-style:none;cursor:pointer;border-radius:8px;background:#eaf3ed;color:#2f6f63;font-size:24px;line-height:30px;width:34px;text-align:center}.vv-photo-menu summary::-webkit-details-marker{display:none}.vv-photo-menu-panel{position:absolute;right:0;top:36px;min-width:160px;background:#fff;border:1px solid #dce6dc;border-radius:12px;box-shadow:0 8px 24px #0003;padding:5px;display:grid;gap:2px;z-index:25}.vv-photo-menu-panel button{width:100%;text-align:left;border:0;background:transparent;color:#24312f;box-shadow:none;padding:9px 10px}.vv-photo-menu-panel button:hover{background:#eaf3ed}.vv-photo-menu-panel button.danger{color:#a52a2a}
+.vv-gallery-page .vv-camera-floating{position:sticky;bottom:12px;justify-content:center;border-radius:18px;padding:12px;gap:8px;box-shadow:0 8px 28px #24312f30}.vv-gallery-page .vv-camera-floating button{border-radius:9px}.vv-gallery-page .vv-gallery-filter{gap:10px;align-items:end;margin:12px 0 18px}
