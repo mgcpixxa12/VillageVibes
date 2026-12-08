@@ -46,7 +46,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v308-map-music";
+const VV_APP_VERSION = "v309-map-music";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -9886,7 +9886,7 @@ const linksTool=createLinksTool({
 function renderEmbeddedWorkspace(id) {
  if(!canOpenTool(state.session,id)){state.currentView="home";renderCurrentView();return;}
  const map=id==="mapCreator"; const scope=encodeURIComponent(String(state.session.uid||state.session.id||state.session.fakeEmail||"unknown"));
- $app.innerHTML=pageShell(`<section class="card"><h2>${map?"Map Creator":"Music Studio"}</h2><iframe title="${map?"Map Creator":"Music Studio"}" src="${map?"map-creator":"music-studio"}/index.html?scope=${scope}" style="width:100%;height:82vh;border:0;display:block" allow="autoplay" ></iframe></section>`);
+ $app.innerHTML=pageShell(`<section class="card"><h2>${map?"Map Creator":"Music Studio"}</h2><iframe title="${map?"Map Creator":"Music Studio"}" src="${map?"map-creator":"music-studio"}/index.html?v=311&scope=${scope}" style="width:100%;height:82vh;border:0;display:block" allow="autoplay" ></iframe></section>`);
 }
 function renderCurrentView() {
   if(state.currentView!=="links")linksTool.close();
