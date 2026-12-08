@@ -1,11 +1,10 @@
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=309";
-import {createLinksTool} from "./links-tool.js?v=309";
-import {createEvents} from "./events-tool.js?v=309";
-import {createVillageForms} from "./village-forms.js?v=309";
-import {createHuddle} from "./huddle.js?v=309";
-import {createWorkspace} from "./onboarding-workspace.js?v=309";
-import {CONTENT} from "./onboarding-content.js?v=309";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=309";
+import {createLinksTool} from "./links-tool.js?v=307";
+import {createEvents} from "./events-tool.js?v=307";
+import {createVillageForms} from "./village-forms.js?v=307";
+import {createHuddle} from "./huddle.js?v=307";
+import {createWorkspace} from "./onboarding-workspace.js?v=307";
+import {CONTENT} from "./onboarding-content.js?v=307";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=307";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -35,7 +34,7 @@ import {
   where,
   orderBy,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=309";
+} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -47,7 +46,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v309-camera-gallery";
+const VV_APP_VERSION = "v307-huddle-gallery";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -399,6 +398,8 @@ function renderRosterSection(title, users, emptyText = "No users found.") {
 }
 
 const PERMISSION_TOOLS = [
+  {key:"musicStudio",name:"Music Studio",permissions:[{key:"use",label:"Use Music Studio",description:"Import audio, trim songs and manage local playlists."}]},
+  {key:"mapCreator",name:"Map Creator",permissions:[{key:"use",label:"Use Map Creator",description:"Create and print classroom maps."}]},
   { key: "links", name: "Links", permissions: [{key:"use",label:"Use Links",description:"Save personal links, share with the campus, and send links to coworkers."}] },
   { key: "events", name: "Events", permissions: [
     {key:"view",label:"View Events",description:"Browse event tiles and read planning and history records for assigned campuses."},
@@ -1897,6 +1898,7 @@ function hasToolPermission(user, toolKey, permissionKey) {
 
 function getAvailableTools(user) {
   const tools = [];
+  if(user?.accountType!=="family") for(const t of [{id:"musicStudio",title:"Music Studio",icon:"♫",desc:"Import, trim and organize audio playlists."},{id:"mapCreator",title:"Map Creator",icon:"▧",desc:"Design and print classroom maps."}]) if(hasToolPermission(user,t.id,"use")||hasFullDevAccess(user)) tools.push(t);
   if(user?.accountType!=="family") tools.push({id:"links",title:"Links",icon:"🔗",desc:"Save, share, and send useful school links."});
   if(user?.accountType!=="family") tools.push({id:"villageForms",title:"Village Forms",icon:"📝",desc:"Build forms, use templates and collect responses."});
   if(user?.accountType!=="family") tools.push({id:"huddle",title:"The Huddle",icon:"💬",desc:"Collaborate, propose solutions and assign approved tasks."});
@@ -2333,7 +2335,7 @@ function pageShell(content) {
     ["ownersPanel", "◇", "Owners", canUseOwnersPanel(state.session)],
     ["systemAdmin", "⚙", "System admin", canUseSystemAdmin(state.session)]
   ];
-  const pageTitles = { profile: "My profile", events: "Events", curriculum: "Curriculum", home: "Home", leadership: "Leadership", ownersPanel: "Owners", systemAdmin: "System admin" };
+  const pageTitles = {musicStudio:"Music Studio",mapCreator:"Map Creator", profile: "My profile", events: "Events", curriculum: "Curriculum", home: "Home", leadership: "Leadership", ownersPanel: "Owners", systemAdmin: "System admin" };
   const currentTitle = pageTitles[state.currentView] || "Workspace";
   const pinnedTools = getAvailableTools(state.session).filter(t => t.id !== "weatherWatch" && isToolBookmarked(t.id));
   const pinnedHtml = pinnedTools.map(t => `<button type="button" class="vv-nav-link ${state.currentView === t.id ? 'is-current' : ''}" data-tool="${escapeHtml(t.id)}"><span class="vv-nav-icon">${toolLogoAsset(t.id) ? `<img src="${toolLogoAsset(t.id)}" alt="" class="vv-nav-tool-logo" />` : t.icon}</span><span>${escapeHtml(getToolDisplay(t).title)}</span></button>`).join('');
@@ -7227,7 +7229,7 @@ async function openVvLiveCamera(destination) {
   });
   await connect();
 }
-const appGalleryCache = { items:[], loadedSchool:'', selectedAlbum:'All', reportIds:new Set(), categories:[], huddleIds:new Set() };
+const appGalleryCache = { items:[], loadedSchool:'', selectedAlbum:'All', reportIds:new Set(), categories:[] };
 async function loadAppGallery() {
   const school=activeSchoolContext();
   if(!school) {appGalleryCache.items=[];return;}
@@ -7236,16 +7238,6 @@ async function loadAppGallery() {
   const cats=await getDocs(query(collection(db,'appGalleryCategories'),where('schoolId','==',school)));
   appGalleryCache.categories=cats.docs.map(d=>({id:d.id,...d.data()}));
   appGalleryCache.loadedSchool=school;
-  appGalleryCache.huddleIds=new Set();
-  if(state.session.accountType!=='family' && appGalleryCache.items.length){
-    try {
-      const hs=await getDocs(query(collection(db,'huddles'),where('members','array-contains',state.session.uid)));
-      await Promise.allSettled(hs.docs.map(async h=>{
-        const vs=await getDocs(collection(db,'huddles',h.id,'visuals'));
-        for(const v of vs.docs){const data=v.data();for(const photo of appGalleryCache.items){if(data.sourceGalleryId===photo.id||v.id===photo.id||(data.dataUrl&&data.dataUrl===photo.dataUrl))appGalleryCache.huddleIds.add(photo.id);}}
-      }));
-    }catch(e){console.warn('Gallery Huddle indicators unavailable',e);}
-  }
   appGalleryCache.reportIds=new Set([...appGalleryCache.reportIds].filter(id=>appGalleryCache.items.some(x=>x.id===id)));
 }
 function galleryAlbums(){return ['All',...new Set(['General',...appGalleryCache.categories.map(x=>x.name),...appGalleryCache.items.map(x=>x.album||'General')])].filter((x,i)=>i===0||x!=='All');}
@@ -7253,15 +7245,15 @@ function galleryOptions(all=false){return galleryAlbums().filter(x=>all||x!=='Al
 function galleryActions(id='bulk'){return ['delete','download','move','pdf','huddle'].map(k=>`<button type="button" class="small ${k==='delete'?'danger':'secondary'}" data-gallery-action="${k}" data-photo="${escapeHtml(id)}">${({delete:'Delete',download:'Download',move:'Move',pdf:'Generate PDF',huddle:'Open a Huddle'})[k]}</button>`).join('');}
 function galleryDialog(title,body,handler){const d=document.createElement('dialog');d.className='vv-camera-dialog';d.innerHTML=`<form><h3>${escapeHtml(title)}</h3>${body}<div class="actions"><button type="submit">Continue</button><button type="button" class="secondary" data-close>Cancel</button></div><p role="status"></p></form>`;document.body.append(d);d.addEventListener('close',()=>d.remove());d.querySelector('[data-close]').onclick=()=>d.close();d.querySelector('form').onsubmit=async ev=>{ev.preventDefault();ev.stopPropagation();const btn=d.querySelector('[type=submit]');btn.disabled=true;try{await handler(new FormData(ev.target));d.close();}catch(e){d.querySelector('[role=status]').textContent=e.message;btn.disabled=false;}};d.showModal();return d;}
 async function galleryCategory(action){const old=appGalleryCache.selectedAlbum;const school=activeSchoolContext();if(action!=='add'&&['All','General'].includes(old))throw Error('Choose a custom category first.');galleryDialog(action==='add'?'Add category':action==='rename'?'Rename category':'Delete category',action==='remove'?'<p>Photos will move to General, not be deleted.</p>':`<label>Category name<input name="name" required maxlength="45" value="${action==='rename'?escapeHtml(old):''}"></label>`,async f=>{const name=action==='remove'?'General':String(f.get('name')).trim();if(!name||name==='All'||(action!=='remove'&&galleryAlbums().some(x=>x.toLowerCase()===name.toLowerCase())))throw Error('Choose a new category name.');if(action!=='remove')await setDoc(doc(collection(db,'appGalleryCategories')),{schoolId:school,name});if(action!=='add'){for(const x of appGalleryCache.items.filter(x=>x.album===old))await updateDoc(doc(db,'appGalleryImages',x.id),{album:name});for(const c of appGalleryCache.categories.filter(c=>c.name===old))await deleteDoc(doc(db,'appGalleryCategories',c.id));}appGalleryCache.selectedAlbum=name;await loadAppGallery();renderAppCamera();});}
-async function galleryAction(action,key){const photos=appGalleryCache.items.filter(x=>x.schoolId===activeSchoolContext()&&(key==='bulk'?appGalleryCache.reportIds.has(x.id):x.id===key));if(!photos.length)throw Error('Select photos first.');if(action==='download'){downloadSelectedGalleryPhotos(photos);return;}if(action==='move'){const source=activeSchoolContext();const schools=allowedSchoolIds();const d=galleryDialog('Move photos',`<p>${photos.length} selected · Existing Huddle attachments stay in place.</p><label>Destination location<select name="school">${schools.map(id=>`<option value="${escapeHtml(id)}" ${id===source?'selected':''}>${escapeHtml(getSchoolNameById(id))}</option>`).join('')}</select></label><label>Category<select name="album">${galleryOptions()}</select></label>`,async f=>{const dest=String(f.get('school'));const album=String(f.get('album')||'General');if(!allowedSchoolIds().includes(dest)||!allowedSchoolIds().includes(source))throw Error('Location access required.');const results=await Promise.allSettled(photos.map(x=>updateDoc(doc(db,'appGalleryImages',x.id),{schoolId:dest,album})));results.forEach((r,i)=>{if(r.status==='fulfilled')appGalleryCache.reportIds.delete(photos[i].id);});await loadAppGallery();renderAppCamera();const failed=results.filter(r=>r.status==='rejected').length;if(failed)throw Error(`${failed} photo(s) could not be moved. Close and select the remaining photos to retry.`);showToast(`${photos.length} photo(s) moved to ${getSchoolNameById(dest)}.`);});const school=d.querySelector('[name=school]'),album=d.querySelector('[name=album]'),submit=d.querySelector('[type=submit]');submit.textContent='Move photos';let seq=0;school.onchange=async()=>{const token=++seq;submit.disabled=true;album.disabled=true;try{const dest=school.value;const cats=dest===source?appGalleryCache.categories:(await getDocs(query(collection(db,'appGalleryCategories'),where('schoolId','==',dest)))).docs.map(x=>x.data());if(token!==seq)return;album.innerHTML=[...new Set(['General',...cats.map(x=>x.name),...(dest===source?galleryAlbums().filter(x=>x!=='All'):[])])].map(x=>`<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');d.querySelector('[role=status]').textContent='';}catch(e){if(token!==seq)return;album.innerHTML='<option>General</option>';d.querySelector('[role=status]').textContent='Could not load categories; General is available.';}finally{if(token===seq){submit.disabled=false;album.disabled=false;}}};return;}if(action==='pdf'){const d=galleryDialog('Generate photo PDF',`<label>Title<input name="title" value="Photo report"></label>${photos.map((x,i)=>`<div class="vv-camera-pdf-row"><img src="${escapeHtml(x.dataUrl)}" alt="Photo ${i+1}"><label>Notes<textarea name="note${i}" rows="3"></textarea></label></div>`).join('')}`,async f=>{const w=window.open('','_blank');if(!w)throw Error('Allow pop-ups to save the PDF.');w.document.write(`<!doctype html><html><head><title>OVA Photo Report</title><style>@page{margin:10mm}body{font:12px Arial;color:#24312f}header{background:#2f6f63;color:white;padding:10px;border-bottom:3px solid #e7b85f}h1{font-size:19px;margin:4px 0}article{display:flex;gap:12px;border-bottom:1px solid #ddd;padding:8px 0;break-inside:avoid}img{width:36%;max-height:220px;object-fit:contain;align-self:flex-start}p{white-space:pre-wrap;overflow-wrap:anywhere;flex:1}</style></head><body><header>OAK VILLAGE ACADEMY · VILLAGE VIBES<h1>${escapeHtml(f.get('title'))}</h1></header>${photos.map((x,i)=>`<article><img src="${escapeHtml(x.dataUrl)}"><p>${escapeHtml(f.get('note'+i)||'')}</p></article>`).join('')}</body></html>`);w.document.close();await Promise.all([...w.document.images].map(i=>i.decode().catch(()=>{})));w.focus();w.print();});d.querySelector('[type=submit]').textContent='Save PDF';return;}if(action==='huddle'){if(state.session.accountType==='family')throw Error('Huddle access required.');state.currentView='huddle';await huddle.open(photos);return;}if(action==='delete'){const used=new Set();let incomplete=false;try{const hs=await getDocs(query(collection(db,'huddles'),where('members','array-contains',state.session.uid)));for(const h of hs.docs){const v=await getDocs(collection(db,'huddles',h.id,'visuals'));if(v.docs.some(d=>photos.some(x=>d.id===x.id||d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Huddle: '+h.data().title);}const ds=await getDocs(query(collection(db,'campusDiscussionImages'),where('schoolId','==',activeSchoolContext())));if(ds.docs.some(d=>photos.some(x=>d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Campus Cares discussion');}catch(e){incomplete=true;}galleryDialog('Delete photos?',`<p>Delete ${photos.length} gallery photo(s) permanently?</p>${used.size?`<strong>Used in:</strong><p>${escapeHtml([...used].join(' · '))}</p>`:''}<p>Existing copied attachments will remain. Other private Huddles cannot be checked.${incomplete?' Some reference checks failed.':''}</p>`,async()=>{for(const x of photos){await deleteDoc(doc(db,'appGalleryImages',x.id));appGalleryCache.reportIds.delete(x.id);}await loadAppGallery();renderAppCamera();showToast('Gallery photos deleted.');});}}
+async function galleryAction(action,key){const photos=appGalleryCache.items.filter(x=>x.schoolId===activeSchoolContext()&&(key==='bulk'?appGalleryCache.reportIds.has(x.id):x.id===key));if(!photos.length)throw Error('Select photos first.');if(action==='download'){downloadSelectedGalleryPhotos(photos);return;}if(action==='move'){galleryDialog('Move photos',`<label>Category<select name="album">${galleryOptions()}</select></label>`,async f=>{for(const x of photos)await updateDoc(doc(db,'appGalleryImages',x.id),{album:f.get('album')});await loadAppGallery();renderAppCamera();});return;}if(action==='pdf'){const d=galleryDialog('Generate photo PDF',`<label>Title<input name="title" value="Photo report"></label>${photos.map((x,i)=>`<div class="vv-camera-pdf-row"><img src="${escapeHtml(x.dataUrl)}" alt="Photo ${i+1}"><label>Notes<textarea name="note${i}" rows="3"></textarea></label></div>`).join('')}`,async f=>{const w=window.open('','_blank');if(!w)throw Error('Allow pop-ups to save the PDF.');w.document.write(`<!doctype html><html><head><title>OVA Photo Report</title><style>@page{margin:10mm}body{font:12px Arial;color:#24312f}header{background:#2f6f63;color:white;padding:10px;border-bottom:3px solid #e7b85f}h1{font-size:19px;margin:4px 0}article{display:flex;gap:12px;border-bottom:1px solid #ddd;padding:8px 0;break-inside:avoid}img{width:36%;max-height:220px;object-fit:contain;align-self:flex-start}p{white-space:pre-wrap;overflow-wrap:anywhere;flex:1}</style></head><body><header>OAK VILLAGE ACADEMY · VILLAGE VIBES<h1>${escapeHtml(f.get('title'))}</h1></header>${photos.map((x,i)=>`<article><img src="${escapeHtml(x.dataUrl)}"><p>${escapeHtml(f.get('note'+i)||'')}</p></article>`).join('')}</body></html>`);w.document.close();await Promise.all([...w.document.images].map(i=>i.decode().catch(()=>{})));w.focus();w.print();});d.querySelector('[type=submit]').textContent='Save PDF';return;}if(action==='huddle'){if(state.session.accountType==='family')throw Error('Huddle access required.');state.currentView='huddle';await huddle.open(photos);return;}if(action==='delete'){const used=new Set();let incomplete=false;try{const hs=await getDocs(query(collection(db,'huddles'),where('members','array-contains',state.session.uid)));for(const h of hs.docs){const v=await getDocs(collection(db,'huddles',h.id,'visuals'));if(v.docs.some(d=>photos.some(x=>d.id===x.id||d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Huddle: '+h.data().title);}const ds=await getDocs(query(collection(db,'campusDiscussionImages'),where('schoolId','==',activeSchoolContext())));if(ds.docs.some(d=>photos.some(x=>d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Campus Cares discussion');}catch(e){incomplete=true;}galleryDialog('Delete photos?',`<p>Delete ${photos.length} gallery photo(s) permanently?</p>${used.size?`<strong>Used in:</strong><p>${escapeHtml([...used].join(' · '))}</p>`:''}<p>Existing copied attachments will remain. Other private Huddles cannot be checked.${incomplete?' Some reference checks failed.':''}</p>`,async()=>{for(const x of photos){await deleteDoc(doc(db,'appGalleryImages',x.id));appGalleryCache.reportIds.delete(x.id);}await loadAppGallery();renderAppCamera();showToast('Gallery photos deleted.');});}}
 function renderGalleryTiles(picker=false) {
   const items=appGalleryCache.items.filter(x=>appGalleryCache.selectedAlbum==='All'||(x.album||'General')===appGalleryCache.selectedAlbum);
-  return items.map(x=>`<article class="vv-gallery-tile ${!picker&&appGalleryCache.reportIds.has(x.id)?'vv-photo-selected':''}"><div class="vv-photo-frame"><img src="${escapeHtml(x.dataUrl)}" alt="Gallery photo" loading="lazy">${!picker?`<label class="vv-photo-select" title="Select photo"><input aria-label="Select photo" type="checkbox" data-gallery-report-select="${escapeHtml(x.id)}" ${appGalleryCache.reportIds.has(x.id)?'checked':''}></label>${appGalleryCache.huddleIds.has(x.id)?'<span class="vv-photo-huddle" title="Attached to a Huddle you can access"><img src="tool-logos/huddle.png" alt="Attached to Huddle"></span>':''}`:''}</div><div class="vv-gallery-tile-footer"><span class="vv-photo-category">${escapeHtml(x.album||'General')}</span>${picker?`<button type="button" class="small" data-gallery-use="${escapeHtml(x.id)}">Use Photo</button>`:`<details class="vv-photo-menu"><summary aria-label="Photo actions" title="Photo actions">⋯</summary><div class="vv-photo-menu-panel">${galleryActions(x.id)}</div></details>`}</div></article>`).join('')||'<p class="helper">No photos in this album.</p>';
+  return items.map(x=>`<article class="vv-gallery-tile"><img src="${x.dataUrl}" alt="Gallery photo" loading="lazy"><div class="vv-gallery-tile-footer"><span>${escapeHtml(x.album||'General')}</span>${picker?`<button type="button" class="small" data-gallery-use="${x.id}">Use Photo</button>`:`<div class="vv-camera-tile-actions">${galleryActions(x.id)}</div>`}</div>${!picker?`<label class="vv-gallery-report-check"><input type="checkbox" data-gallery-report-select="${x.id}" ${appGalleryCache.reportIds.has(x.id)?'checked':''}> Select photo</label><label class="vv-gallery-move">Move to album<input data-gallery-album="${x.id}" value="${escapeHtml(x.album||'General')}" maxlength="45" placeholder="Album name"><button type="button" class="small secondary" data-gallery-move="${x.id}">Move</button></label>`:''}</article>`).join('')||'<p class="helper">No photos in this album.</p>';
 }
 function renderDiscussionGalleryPicker(d){return `<div class="vv-gallery-picker"><div class="vv-gallery-picker-head"><strong>Choose from App Gallery</strong><button type="button" class="secondary small" data-gallery-picker-close>Close</button></div><p class="helper">Choose a saved photo to attach a separate copy. The gallery original stays available after completion.</p><div class="vv-gallery-grid">${renderGalleryTiles(true)}</div></div>`;}
 function renderAppCamera(){
   state.currentView='appCamera';
-  $app.innerHTML=pageShell(`<section class="card vv-gallery-page"><div class="tool-heading-row"><div><h2>App Camera</h2><p class="helper">Capture and organize photos for ${escapeHtml(getSchoolNameById(activeSchoolContext()))}. Images are compressed before saving.</p></div>${allowedSchoolIds().length>1?`<select data-gallery-school>${allowedSchoolIds().map(id=>`<option value="${escapeHtml(id)}" ${activeSchoolContext()===id?'selected':''}>${escapeHtml(getSchoolNameById(id))}</option>`).join('')}</select>`:''}</div><div class="vv-photo-actions"><button type="button" data-gallery-capture="camera">📷 Take Photo</button><button type="button" class="secondary" data-gallery-capture="files">＋ Add Photos</button><span class="helper">${appGalleryCache.items.length} saved photos</span><span class="helper" data-gallery-file-count></span></div><form id="appGalleryUploadForm" class="vv-gallery-upload"><input type="file" name="camera" accept="image/*" capture="environment"><input type="file" name="files" accept="image/*" multiple><label>Category <select name="album">${galleryOptions()}</select></label><button type="submit">Save Photos</button></form><div class="vv-gallery-filter"><label>Category <select data-gallery-filter>${galleryAlbums().map(a=>`<option ${appGalleryCache.selectedAlbum===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}</select></label><button type="button" class="secondary small" data-gallery-category="add">＋ Category</button>${!["All","General"].includes(appGalleryCache.selectedAlbum)?`<button type="button" class="secondary small" data-gallery-category="rename">Rename</button><button type="button" class="danger small" data-gallery-category="remove">Delete category</button>`:""}</div><div class="vv-gallery-grid">${renderGalleryTiles()}</div>${appGalleryCache.reportIds.size?`<div class="vv-camera-floating"><strong>${appGalleryCache.reportIds.size} selected</strong>${galleryActions()}<button type="button" class="secondary small" data-gallery-clear>Clear</button></div>`:""}${state.galleryDeleteConfirm?`<div class="vv-gallery-delete-confirm" role="group"><strong>Delete this photo permanently?</strong><p>This removes it from the App Gallery. Existing discussion attachments are separate.</p><div class="actions"><button type="button" class="danger" data-gallery-delete-confirm="${state.galleryDeleteConfirm}">Delete Photo</button><button type="button" class="secondary" data-gallery-delete-cancel>Cancel</button></div></div>`:''}</section>${state.toast?`<div class="toast">${state.toast}</div>`:''}`);
+  $app.innerHTML=pageShell(`<section class="card vv-gallery-page"><div class="tool-heading-row"><div><h2>App Camera</h2><p class="helper">Capture and organize photos for ${escapeHtml(getSchoolNameById(activeSchoolContext()))}. Images are compressed before saving.</p></div>${allowedSchoolIds().length>1?`<select data-gallery-school>${allowedSchoolIds().map(id=>`<option value="${escapeHtml(id)}" ${activeSchoolContext()===id?'selected':''}>${escapeHtml(getSchoolNameById(id))}</option>`).join('')}</select>`:''}</div><div class="vv-photo-actions"><button type="button" data-gallery-capture="camera">📷 Take Photo</button><button type="button" class="secondary" data-gallery-capture="files">＋ Add Photos</button><button type="button" class="secondary" data-gallery-report-download>⬇ Download Selected Photos (${appGalleryCache.reportIds.size})</button><span class="helper">${appGalleryCache.items.length} saved photos</span><span class="helper" data-gallery-file-count></span></div><form id="appGalleryUploadForm" class="vv-gallery-upload"><input type="file" name="camera" accept="image/*" capture="environment"><input type="file" name="files" accept="image/*" multiple><label>Category <select name="album">${galleryOptions()}</select></label><button type="submit">Save Photos</button></form><div class="vv-gallery-filter"><label>Category <select data-gallery-filter>${galleryAlbums().map(a=>`<option ${appGalleryCache.selectedAlbum===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}</select></label><button type="button" class="secondary small" data-gallery-category="add">＋ Category</button>${!["All","General"].includes(appGalleryCache.selectedAlbum)?`<button type="button" class="secondary small" data-gallery-category="rename">Rename</button><button type="button" class="danger small" data-gallery-category="remove">Delete category</button>`:""}</div><div class="vv-gallery-grid">${renderGalleryTiles()}</div>${appGalleryCache.reportIds.size?`<div class="vv-camera-floating"><strong>${appGalleryCache.reportIds.size} selected</strong>${galleryActions()}<button type="button" class="secondary small" data-gallery-clear>Clear</button></div>`:""}${state.galleryDeleteConfirm?`<div class="vv-gallery-delete-confirm" role="group"><strong>Delete this photo permanently?</strong><p>This removes it from the App Gallery. Existing discussion attachments are separate.</p><div class="actions"><button type="button" class="danger" data-gallery-delete-confirm="${state.galleryDeleteConfirm}">Delete Photo</button><button type="button" class="secondary" data-gallery-delete-cancel>Cancel</button></div></div>`:''}</section>${state.toast?`<div class="toast">${state.toast}</div>`:''}`);
 }
 
 // Download selected gallery images as a standards-compatible ZIP archive, with no external library.
@@ -7510,7 +7502,6 @@ function renderCampusDiscussionDetail(d,canManage) {
 }
 
 function renderSystemAdmin() {
-  configureMonitor(()=>state.currentView,()=>isSystemAdmin(state.session));
   state.currentView = "systemAdmin";
   if (!canUseSystemAdmin(state.session)) {
     renderHome();
@@ -7529,11 +7520,9 @@ function renderSystemAdmin() {
         <button class="${state.adminTab === "moneyRequests" ? "active" : ""}" data-tab="moneyRequests">Money Requests</button>
         <button class="${state.adminTab === "campusCares" ? "active" : ""}" data-tab="campusCares">Campus Cares</button>
         <button class="${state.adminTab === "notifications" ? "active" : ""}" data-tab="notifications">Notifications</button>
-        ${isSystemAdmin(state.session)?`<button data-tab="firebaseMonitor" class="${state.adminTab === "firebaseMonitor" ? "active" : ""}">Firebase Monitor</button>`:""}
         <button class="${state.adminTab === "branding" ? "active" : ""}" data-tab="branding">Branding</button>
       </div>
 
-      ${state.adminTab === "firebaseMonitor" && isSystemAdmin(state.session) ? monitorHTML() : ""}
       ${state.adminTab === "schools" ? `
         <div class="actions" style="justify-content:flex-start;">
           <button data-modal="addSchool">Add New School</button>
@@ -9894,6 +9883,12 @@ const linksTool=createLinksTool({
   notify:createNotification,pageShell,escapeHtml,toast:showToast
 });
 
+function renderEmbeddedCreativeTool(key) {
+  if(!canOpenTool(state.session,key)){state.currentView="home";renderHome();return;}
+  const path=key==="mapCreator"?"map-creator":"music-studio";
+  const scope=encodeURIComponent(JSON.stringify([state.session.uid,activeSchoolContext()]));
+  $app.innerHTML=pageShell(`<section class="card" style="padding:8px"><iframe title="${key==="mapCreator"?"Map Creator":"Music Studio"}" src="tools/${path}/index.html?v=308&amp;scope=${scope}" style="width:100%;height:85vh;border:0;border-radius:8px" allow="autoplay"></iframe></section>`);
+}
 function renderCurrentView() {
   if(state.currentView!=="links")linksTool.close();
   if (state.publicShareView === "signup") {
@@ -9925,6 +9920,7 @@ function renderCurrentView() {
     return;
   }
 
+  if (["mapCreator","musicStudio"].includes(state.currentView)) {renderEmbeddedCreativeTool(state.currentView);return;}
   if (state.currentView === "links") { linksTool.render(); return; }
   if (state.currentView === "weatherWatch") { renderWeatherWatch(); return; }
   if (state.currentView === "events") { eventsTool.render(); return; }
@@ -11001,6 +10997,7 @@ $app.addEventListener("click", async (e) => {
   }
 
   if (toolId && !canOpenTool(state.session, toolId)) { showToast("This tool is not available for your account."); return; }
+  if (["mapCreator","musicStudio"].includes(toolId)) {state.currentView=toolId;renderEmbeddedCreativeTool(toolId);return;}
   if (toolId === "links") { state.currentView="links"; linksTool.open(); return; }
   if (toolId === "weatherWatch") { state.currentView="weatherWatch"; watchWeatherDocument(); renderWeatherWatch(); return; }
   if (toolId === "events") { state.currentView="events"; await eventsTool.open(); return; }
@@ -11184,7 +11181,7 @@ if (editRoleId) {
   if (tab) {
     await withAppLoading("Loading System Admin tab...", async () => {
       state.adminTab = tab;
-      if(tab !== "firebaseMonitor") await refreshAdminDataForNavigation();
+      await refreshAdminDataForNavigation();
       renderSystemAdmin();
     });
     return;
@@ -12445,5 +12442,3 @@ for (const [eventName,handler] of [['dragstart','dragstart'],['dragover','dragov
     if(handled)e.stopImmediatePropagation();
   },true);
 }
-
-configureMonitor(()=>state.currentView,()=>isSystemAdmin(state.session));
