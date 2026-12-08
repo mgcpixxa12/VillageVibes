@@ -1,10 +1,10 @@
-import {createLinksTool} from "./links-tool.js?v=307";
-import {createEvents} from "./events-tool.js?v=307";
-import {createVillageForms} from "./village-forms.js?v=307";
-import {createHuddle} from "./huddle.js?v=307";
-import {createWorkspace} from "./onboarding-workspace.js?v=307";
-import {CONTENT} from "./onboarding-content.js?v=307";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=307";
+import {createLinksTool} from "./links-tool.js?v=308";
+import {createEvents} from "./events-tool.js?v=308";
+import {createVillageForms} from "./village-forms.js?v=308";
+import {createHuddle} from "./huddle.js?v=308";
+import {createWorkspace} from "./onboarding-workspace.js?v=308";
+import {CONTENT} from "./onboarding-content.js?v=308";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=308";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -46,7 +46,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v307-huddle-gallery";
+const VV_APP_VERSION = "v308-map-music";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -398,8 +398,8 @@ function renderRosterSection(title, users, emptyText = "No users found.") {
 }
 
 const PERMISSION_TOOLS = [
-  {key:"musicStudio",name:"Music Studio",permissions:[{key:"use",label:"Use Music Studio",description:"Import audio, trim songs and manage local playlists."}]},
   {key:"mapCreator",name:"Map Creator",permissions:[{key:"use",label:"Use Map Creator",description:"Create and print classroom maps."}]},
+  {key:"musicStudio",name:"Music Studio",permissions:[{key:"use",label:"Use Music Studio",description:"Import audio and organize playlists."}]},
   { key: "links", name: "Links", permissions: [{key:"use",label:"Use Links",description:"Save personal links, share with the campus, and send links to coworkers."}] },
   { key: "events", name: "Events", permissions: [
     {key:"view",label:"View Events",description:"Browse event tiles and read planning and history records for assigned campuses."},
@@ -1898,7 +1898,7 @@ function hasToolPermission(user, toolKey, permissionKey) {
 
 function getAvailableTools(user) {
   const tools = [];
-  if(user?.accountType!=="family") for(const t of [{id:"musicStudio",title:"Music Studio",icon:"♫",desc:"Import, trim and organize audio playlists."},{id:"mapCreator",title:"Map Creator",icon:"▧",desc:"Design and print classroom maps."}]) if(hasToolPermission(user,t.id,"use")||hasFullDevAccess(user)) tools.push(t);
+  for(const t of [{id:"mapCreator",title:"Map Creator",icon:"🗺️",desc:"Design and print classroom maps."},{id:"musicStudio",title:"Music Studio",icon:"🎵",desc:"Import, trim and organize audio."}]) if(user?.accountType!=="family" && (hasFullDevAccess(user)||hasToolPermission(user,t.id,"use"))) tools.push(t);
   if(user?.accountType!=="family") tools.push({id:"links",title:"Links",icon:"🔗",desc:"Save, share, and send useful school links."});
   if(user?.accountType!=="family") tools.push({id:"villageForms",title:"Village Forms",icon:"📝",desc:"Build forms, use templates and collect responses."});
   if(user?.accountType!=="family") tools.push({id:"huddle",title:"The Huddle",icon:"💬",desc:"Collaborate, propose solutions and assign approved tasks."});
@@ -2335,7 +2335,7 @@ function pageShell(content) {
     ["ownersPanel", "◇", "Owners", canUseOwnersPanel(state.session)],
     ["systemAdmin", "⚙", "System admin", canUseSystemAdmin(state.session)]
   ];
-  const pageTitles = {musicStudio:"Music Studio",mapCreator:"Map Creator", profile: "My profile", events: "Events", curriculum: "Curriculum", home: "Home", leadership: "Leadership", ownersPanel: "Owners", systemAdmin: "System admin" };
+  const pageTitles = { profile: "My profile", events: "Events", curriculum: "Curriculum", home: "Home", leadership: "Leadership", ownersPanel: "Owners", systemAdmin: "System admin" };
   const currentTitle = pageTitles[state.currentView] || "Workspace";
   const pinnedTools = getAvailableTools(state.session).filter(t => t.id !== "weatherWatch" && isToolBookmarked(t.id));
   const pinnedHtml = pinnedTools.map(t => `<button type="button" class="vv-nav-link ${state.currentView === t.id ? 'is-current' : ''}" data-tool="${escapeHtml(t.id)}"><span class="vv-nav-icon">${toolLogoAsset(t.id) ? `<img src="${toolLogoAsset(t.id)}" alt="" class="vv-nav-tool-logo" />` : t.icon}</span><span>${escapeHtml(getToolDisplay(t).title)}</span></button>`).join('');
@@ -9883,11 +9883,10 @@ const linksTool=createLinksTool({
   notify:createNotification,pageShell,escapeHtml,toast:showToast
 });
 
-function renderEmbeddedCreativeTool(key) {
-  if(!canOpenTool(state.session,key)){state.currentView="home";renderHome();return;}
-  const path=key==="mapCreator"?"map-creator":"music-studio";
-  const scope=encodeURIComponent(JSON.stringify([state.session.uid,activeSchoolContext()]));
-  $app.innerHTML=pageShell(`<section class="card" style="padding:8px"><iframe title="${key==="mapCreator"?"Map Creator":"Music Studio"}" src="tools/${path}/index.html?v=308&amp;scope=${scope}" style="width:100%;height:85vh;border:0;border-radius:8px" allow="autoplay"></iframe></section>`);
+function renderEmbeddedWorkspace(id) {
+ if(!canOpenTool(state.session,id)){state.currentView="home";renderCurrentView();return;}
+ const map=id==="mapCreator"; const scope=encodeURIComponent(String(state.session.uid||state.session.id||state.session.fakeEmail||"unknown"));
+ $app.innerHTML=pageShell(`<section class="card"><h2>${map?"Map Creator":"Music Studio"}</h2><iframe title="${map?"Map Creator":"Music Studio"}" src="${map?"map-creator":"music-studio"}/index.html?scope=${scope}" style="width:100%;height:82vh;border:0;display:block" allow="autoplay" ></iframe></section>`);
 }
 function renderCurrentView() {
   if(state.currentView!=="links")linksTool.close();
@@ -9920,7 +9919,7 @@ function renderCurrentView() {
     return;
   }
 
-  if (["mapCreator","musicStudio"].includes(state.currentView)) {renderEmbeddedCreativeTool(state.currentView);return;}
+  if (["mapCreator","musicStudio"].includes(state.currentView)) {renderEmbeddedWorkspace(state.currentView);return;}
   if (state.currentView === "links") { linksTool.render(); return; }
   if (state.currentView === "weatherWatch") { renderWeatherWatch(); return; }
   if (state.currentView === "events") { eventsTool.render(); return; }
@@ -10997,7 +10996,7 @@ $app.addEventListener("click", async (e) => {
   }
 
   if (toolId && !canOpenTool(state.session, toolId)) { showToast("This tool is not available for your account."); return; }
-  if (["mapCreator","musicStudio"].includes(toolId)) {state.currentView=toolId;renderEmbeddedCreativeTool(toolId);return;}
+  if (["mapCreator","musicStudio"].includes(toolId)) {state.currentView=toolId;renderEmbeddedWorkspace(toolId);return;}
   if (toolId === "links") { state.currentView="links"; linksTool.open(); return; }
   if (toolId === "weatherWatch") { state.currentView="weatherWatch"; watchWeatherDocument(); renderWeatherWatch(); return; }
   if (toolId === "events") { state.currentView="events"; await eventsTool.open(); return; }
