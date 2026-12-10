@@ -150,6 +150,9 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/villagePublicForms/$(request.resource.data.publicFormId)).data.sourceFormId == request.resource.data.sourceFormId;
       allow read, delete: if isLeaderOrHigher();
     }
+    match /musicUsers/{uid}/{kind}/{id} {
+      allow read, write: if isSelf(uid) && myUser().get('accountType','team') != 'family' && kind in ['songs','playlists'];
+    }
     match /staffNotes/{id} {
       allow get, list, delete: if isSelf(resource.data.ownerUid);
       allow create: if isSelf(request.resource.data.ownerUid) && myUser().get('accountType','team') != 'family';
@@ -163,7 +166,7 @@ service cloud.firestore {
       allow delete: if isSelf(resource.data.ownerUid);
     }
     match /{top}/{document=**} {
-      allow read, write: if signedIn() && !(top in ['huddles','huddleSidebars','villagePublicForms','villagePublicResponses','campusEnrollments','staffLinks','staffNotes','publicNotes']);
+      allow read, write: if signedIn() && !(top in ['huddles','huddleSidebars','villagePublicForms','villagePublicResponses','campusEnrollments','staffLinks','staffNotes','publicNotes','musicUsers']);
     }
   }
 }

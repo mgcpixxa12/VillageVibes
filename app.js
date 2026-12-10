@@ -1,12 +1,13 @@
-import {createNotes} from "./notes-tool.js?v=310";
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=310";
-import {createLinksTool} from "./links-tool.js?v=310";
-import {createEvents} from "./events-tool.js?v=310";
-import {createVillageForms} from "./village-forms.js?v=310";
-import {createHuddle} from "./huddle.js?v=310";
-import {createWorkspace} from "./onboarding-workspace.js?v=310";
-import {CONTENT} from "./onboarding-content.js?v=310";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=310";
+import {createMusic} from "./music-tool.js?v=312";
+import {createNotes} from "./notes-tool.js?v=312";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=312";
+import {createLinksTool} from "./links-tool.js?v=312";
+import {createEvents} from "./events-tool.js?v=312";
+import {createVillageForms} from "./village-forms.js?v=312";
+import {createHuddle} from "./huddle.js?v=312";
+import {createWorkspace} from "./onboarding-workspace.js?v=312";
+import {CONTENT} from "./onboarding-content.js?v=312";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=312";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -36,7 +37,7 @@ import {
   where,
   orderBy,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=310";
+} from "./firebase-monitor.js?v=312";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -48,7 +49,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v310-notes";
+const VV_APP_VERSION = "v312-music";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -1616,7 +1617,7 @@ async function loginUser(user, credential, stayLoggedIn = false) {
 
 async function logout() {
   villageForms.clearCache();
-  stopNotifications(); notesTool.close(); linksTool.close(); huddle.stopWatch(); weatherUnsubscribe?.(); weatherUnsubscribe=null; weatherRecord=null; weatherSelectedSchool=""; adminDataLoadedAt=0; state.curriculumLoadedAt=0;
+  stopNotifications(); musicTool.close(); notesTool.close(); linksTool.close(); huddle.stopWatch(); weatherUnsubscribe?.(); weatherUnsubscribe=null; weatherRecord=null; weatherSelectedSchool=""; adminDataLoadedAt=0; state.curriculumLoadedAt=0;
   await signOut(auth).catch(() => {});
   state.session = null;
   state.modal = null;
@@ -1898,6 +1899,7 @@ function hasToolPermission(user, toolKey, permissionKey) {
 
 function getAvailableTools(user) {
   const tools = [];
+  if(user?.accountType!=="family") tools.push({id:"music",title:"Music",icon:"♫",desc:"Upload audio, build playlists and listen."});
   if(user?.accountType!=="family") tools.push({id:"notes",title:"Notes",icon:"📓",desc:"Create notes, dynamic logs and shareable reports."});
   if(user?.accountType!=="family") tools.push({id:"links",title:"Links",icon:"🔗",desc:"Save, share, and send useful school links."});
   if(user?.accountType!=="family") tools.push({id:"villageForms",title:"Village Forms",icon:"📝",desc:"Build forms, use templates and collect responses."});
@@ -2326,6 +2328,7 @@ function getOvaLogoHtml(className = "logo", fallbackText = "VV") {
 }
 
 function pageShell(content) {
+  musicTool.leave();
   if(state.currentView!=="notes") notesTool.close();
   if(state.currentView!=="links") linksTool.close();
   if(state.currentView!=="huddle") huddle.stopWatch();
@@ -9891,6 +9894,7 @@ async function refreshWeatherNow(){
   finally{weatherBusy=false;updateWeatherHeader();if(state.currentView==='weatherWatch')renderWeatherWatch();}
 }
 
+const musicTool=createMusic({app,db,session:()=>state.session,pageShell,toast:showToast,isOpen:()=>state.currentView==="music" && !!state.session});
 const notesTool=createNotes({db,session:()=>state.session,pageShell,toast:showToast});
 const linksTool=createLinksTool({
   db,session:()=>state.session,users:()=>state.users,
@@ -9930,6 +9934,7 @@ function renderCurrentView() {
     return;
   }
 
+  if (state.currentView === "music") { musicTool.render(); return; }
   if (state.currentView === "notes") { notesTool.render(); return; }
   if (state.currentView === "links") { linksTool.render(); return; }
   if (state.currentView === "weatherWatch") { renderWeatherWatch(); return; }
@@ -10475,6 +10480,7 @@ $app.addEventListener("click", async (e) => {
     return;
   }
 
+  if (await musicTool.click(e)) return;
   if (await notesTool.click(e)) return;
   if (await linksTool.click(e)) return;
   if (e.target.closest('[data-weather-refresh]')) { await refreshWeatherNow(); return; }
@@ -11008,6 +11014,7 @@ $app.addEventListener("click", async (e) => {
   }
 
   if (toolId && !canOpenTool(state.session, toolId)) { showToast("This tool is not available for your account."); return; }
+  if (toolId === "music") { state.currentView="music"; await musicTool.open(); return; }
   if (toolId === "notes") { state.currentView="notes"; await notesTool.open(); return; }
   if (toolId === "links") { state.currentView="links"; linksTool.open(); return; }
   if (toolId === "weatherWatch") { state.currentView="weatherWatch"; watchWeatherDocument(); renderWeatherWatch(); return; }
@@ -12458,3 +12465,4 @@ configureMonitor(()=>state.currentView,()=>isSystemAdmin(state.session));
 
 $app.addEventListener("input",e=>notesTool.change(e));
 $app.addEventListener("change",e=>notesTool.change(e));
+$app.addEventListener("change",e=>musicTool.change(e));
