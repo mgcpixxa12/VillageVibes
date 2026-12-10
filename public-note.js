@@ -1,0 +1,4 @@
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js';
+import {getFirestore,doc,onSnapshot} from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js';
+import {report} from './notes-model.js?v=310';
+const app=initializeApp({apiKey:'AIzaSyB7GIoqjmbmUwHKJgQiKnXVBu7JzSgZ6cI',authDomain:'villagevibes-a5385.firebaseapp.com',projectId:'villagevibes-a5385',appId:'1:262735062876:web:69b3f88203420199d6c399'});const root=document.querySelector('#note'),id=new URLSearchParams(location.search).get('id');if(!id||! /^[a-f0-9-]{36}$/.test(id))root.textContent='Invalid note link.';else onSnapshot(doc(getFirestore(app),'publicNotes',id),s=>{if(!s.exists()){root.textContent='This note is no longer shared.';return;}root.innerHTML=report(s.data());},()=>{root.textContent='Unable to open this note.';});
