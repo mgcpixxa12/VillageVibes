@@ -1,13 +1,13 @@
-import {createMusic} from "./music-tool.js?v=312";
-import {createNotes} from "./notes-tool.js?v=312";
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=312";
-import {createLinksTool} from "./links-tool.js?v=312";
-import {createEvents} from "./events-tool.js?v=312";
-import {createVillageForms} from "./village-forms.js?v=312";
-import {createHuddle} from "./huddle.js?v=312";
-import {createWorkspace} from "./onboarding-workspace.js?v=312";
-import {CONTENT} from "./onboarding-content.js?v=312";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=312";
+import {createMusic} from "./music-tool.js?v=313";
+import {createNotes} from "./notes-tool.js?v=313";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=313";
+import {createLinksTool} from "./links-tool.js?v=313";
+import {createEvents} from "./events-tool.js?v=313";
+import {createVillageForms} from "./village-forms.js?v=313";
+import {createHuddle} from "./huddle.js?v=313";
+import {createWorkspace} from "./onboarding-workspace.js?v=313";
+import {CONTENT} from "./onboarding-content.js?v=313";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=313";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -37,7 +37,7 @@ import {
   where,
   orderBy,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=312";
+} from "./firebase-monitor.js?v=313";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -49,7 +49,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v312-music";
+const VV_APP_VERSION = "v313-music";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 

@@ -1,4 +1,4 @@
-import {collection,doc,getDocs,setDoc,deleteDoc} from './firebase-monitor.js?v=312';
+import {collection,doc,getDocs,setDoc,deleteDoc} from './firebase-monitor.js?v=313';
 import {getStorage,ref,uploadBytes,getDownloadURL,deleteObject} from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-storage.js';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=n=>`${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,'0')}`;
