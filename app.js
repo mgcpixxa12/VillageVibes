@@ -1,13 +1,15 @@
-import {createMusic} from "./music-tool.js?v=313";
-import {createNotes} from "./notes-tool.js?v=313";
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=313";
-import {createLinksTool} from "./links-tool.js?v=313";
-import {createEvents} from "./events-tool.js?v=313";
-import {createVillageForms} from "./village-forms.js?v=313";
-import {createHuddle} from "./huddle.js?v=313";
-import {createWorkspace} from "./onboarding-workspace.js?v=313";
-import {CONTENT} from "./onboarding-content.js?v=313";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=313";
+import {locationTree} from "./location-tree.js?v=318";
+import {createSpaces} from "./spaces-tool.js?v=318";
+import {createMusic} from "./music-tool.js?v=318";
+import {createNotes} from "./notes-tool.js?v=318";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=318";
+import {createLinksTool} from "./links-tool.js?v=318";
+import {createEvents} from "./events-tool.js?v=318";
+import {createVillageForms} from "./village-forms.js?v=318";
+import {createHuddle} from "./huddle.js?v=318";
+import {createWorkspace} from "./onboarding-workspace.js?v=318";
+import {CONTENT} from "./onboarding-content.js?v=318";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=318";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -37,7 +39,7 @@ import {
   where,
   orderBy,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=313";
+} from "./firebase-monitor.js?v=318";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -49,7 +51,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v313-music";
+const VV_APP_VERSION = "v318-clean-package";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -927,8 +929,13 @@ async function refreshSessionData() {
   await Promise.all([loadSchools(),loadAllUsers(),loadPositions(),loadRoles(),loadImportantDates(),loadWeeklyThemes(),loadCertificates(),loadAppSettings(),loadAppTools(),watchNotifications()]);
   state.roster=state.users.filter(u=>getUserSchoolIds(u).includes(state.selectedSchoolId));
 }
+let sharedSpaceRows=[];
+async function loadSharedSpaces(){sharedSpaceRows=[];const ids=allowedSchoolIds();const rows=await Promise.all(ids.map(async schoolId=>{try{const snap=await getDocs(collection(db,'locationSpaces',schoolId,'spaces'));return locationTree(snap.docs.map(d=>({id:d.id,...d.data()}))).map(x=>({...x,schoolId}));}catch(e){console.warn('Space load failed',e);return []}}));sharedSpaceRows=rows.flat();}
+function sharedSpaceOptions(schoolId,selected='',all=false){return sharedSpaceRows.filter(x=>allowedSchoolIds().includes(x.schoolId)&&(!schoolId||x.schoolId===schoolId)&&(x.available||selected===x.id)).map(x=>`<option value="${escapeHtml(x.id)}" ${x.id===selected?'selected':''}>${escapeHtml((all?getSchoolNameById(x.schoolId)+' / ':'')+x.path+(x.available?'':' (Archived)'))}</option>`).join('')}
+function sharedCampusFields(schoolId){return `<label>Building / Space<select name="sharedSpaceId" data-shared-campus required><option value="">Select location / space</option>${sharedSpaceOptions(schoolId)}</select></label>`}
+function sharedCampusPayload(form,schoolId){if(!form.sharedSpaceId)return {};const x=sharedSpaceRows.find(x=>x.schoolId===schoolId&&x.id===form.sharedSpaceId.value&&x.available);if(!x)throw Error('Select an active space at this location');const top=sharedSpaceRows.find(y=>y.schoolId===schoolId&&y.id===x.ancestors[0]);return {spaceId:x.id,spacePath:x.path,buildingId:top?.id||x.id,buildingName:top?.name||x.name,sublocation:x.ancestors.length>1?x.path.split(' / ').slice(1).join(' / '):''};}
 async function refreshPrintablesData(){
-  await Promise.all([loadAllUsers(),loadVillageVoiceDraft(),loadPrintableDrafts(),loadIllnessNoticeTemplates()]);
+  await Promise.all([loadAllUsers(),loadVillageVoiceDraft(),loadPrintableDrafts(),loadIllnessNoticeTemplates(),loadSharedSpaces()]);
 }
 async function refreshAdminDataForNavigation() {
   return refreshAdminData({ maxAgeMs: 30000 });
@@ -1063,7 +1070,7 @@ async function createNotificationsForUsers(users, payload) {
   await Promise.all(unique.map(u => createNotification({ ...payload, toUids: [u.uid] }).catch(()=>{})));
 }
 function campusLeaderUsers() { return state.users.filter(u => getRosterGroup(u) === "leaders" && u.active !== false && userSchoolMatchesScope(u.schoolIds || (u.schoolId ? [u.schoolId] : []), state.session)).sort(byName); }
-async function refreshCampusCaresData() { await Promise.all([loadAllUsers(), loadCampusCaresAdmin(), loadCampusCareTasks(), loadCampusCareDiscussions()]); }
+async function refreshCampusCaresData() { await Promise.all([loadAllUsers(), loadCampusCaresAdmin(), loadCampusCareTasks(), loadCampusCareDiscussions(),loadSharedSpaces()]); }
 
 
 async function loadImportantDates() {
@@ -1899,6 +1906,8 @@ function hasToolPermission(user, toolKey, permissionKey) {
 
 function getAvailableTools(user) {
   const tools = [];
+  if(user?.accountType!=="family") tools.push({id:"maps",title:"Map Creator",icon:"▦",desc:"Classroom maps and version history."});
+  if(canUseSystemAdmin(user)) tools.push({id:"spaces",title:"Locations & Spaces",icon:"⌂",desc:"Manage classroom and space records."});
   if(user?.accountType!=="family") tools.push({id:"music",title:"Music",icon:"♫",desc:"Upload audio, build playlists and listen."});
   if(user?.accountType!=="family") tools.push({id:"notes",title:"Notes",icon:"📓",desc:"Create notes, dynamic logs and shareable reports."});
   if(user?.accountType!=="family") tools.push({id:"links",title:"Links",icon:"🔗",desc:"Save, share, and send useful school links."});
@@ -5618,7 +5627,7 @@ function renderPrintablePreviewHtml(kind, draft = currentPrintableDraft(kind)) {
   return `<div class="${printablePageClass(kind)}"${villageVoicePreviewStyleAttr(draft)}>
     <div class="printable-preview-mark">OVA</div>
     <h1 style="font-family:${villageVoiceFontCss(draft.headerFontFamily || "serif")};font-size:${kind === "teacherBio" ? "30px" : "42px"};">${escapeHtml(draft.title || printableKindLabel(kind))}</h1>
-    ${kind === "illnessNotice" ? `<div class="printable-meta-line"><strong>Classroom:</strong> ${escapeHtml(draft.classroom || "____________")} &nbsp; <strong>Date:</strong> ${escapeHtml(draft.noticeDate || todayIso())}</div>` : ""}
+    ${kind === "illnessNotice" ? `<div class="printable-meta-line"><strong>Location:</strong> ${escapeHtml(draft.classroom || "____________")} &nbsp; <strong>Date:</strong> ${escapeHtml(draft.noticeDate || todayIso())}</div>` : ""}
     ${draft.subtitle ? `<p class="printable-subtitle">${escapeHtml(draft.subtitle)}</p>` : ""}
     <div class="voice-dynamic-grid printable-block-grid">
       ${rows.map(row => `<div class="voice-preview-row ${row.length > 1 ? "two-col" : "full-col"}">${row.map(id => renderVillageVoiceBlockPreview(getPrintableBlock(draft, kind, id), draft)).join("")}</div>`).join("")}
@@ -5634,7 +5643,7 @@ function renderPrintableSettingsBlock(kind, draft) {
     <div class="voice-edit-block-body">
       <label>Printable Title<input name="title" data-printable-live value="${escapeHtml(draft.title || printableKindLabel(kind))}" /></label>
       <label>Subtitle<input name="subtitle" data-printable-live value="${escapeHtml(draft.subtitle || "")}" /></label>
-      ${kind === "illnessNotice" ? `<label>Classroom<input name="classroom" data-printable-live value="${escapeHtml(draft.classroom || "")}" placeholder="Infant 1, Toddler 2..." /></label><label>Date<input type="date" name="noticeDate" data-printable-live value="${escapeHtml(draft.noticeDate || todayIso())}" /></label>` : ""}
+      ${kind === "illnessNotice" ? `<label>Building / Classroom<select name="noticeSpaceId" data-notice-space><option value="">Custom / previous location</option>${sharedSpaceOptions("",draft.noticeSpaceId||"",true)}</select></label><label>Location on flyer<input name="classroom" data-printable-live value="${escapeHtml(draft.classroom || "")}" placeholder="Infant 1, Toddler 2..." /></label><label>Date<input type="date" name="noticeDate" data-printable-live value="${escapeHtml(draft.noticeDate || todayIso())}" /></label>` : ""}
       <label>Month
         <select name="month" data-printable-live>${Array.from({length:12},(_,i)=>String(i+1).padStart(2,"0")).map(m => `<option value="${m}" ${draft.month === m ? "selected" : ""}>${new Date(2026, Number(m)-1, 1).toLocaleString("en-US", { month: "long" })}</option>`).join("")}</select>
       </label>
@@ -5662,7 +5671,7 @@ function renderGenericPrintableTab(kind) {
       ${kind === "illnessNotice" ? renderIllnessNoticeTemplatePanel() : ""}
       ${renderPrintableSettingsBlock(kind, draft)}
       <div class="voice-block-list" data-printable-block-list>${renderPrintableEditorRows(kind, draft)}</div>
-      <div class="actions"><button type="button" class="secondary" data-add-printable-block="${kind}">Add Content Block</button>${kind === "illnessNotice" ? `<button type="button" class="secondary" data-save-illness-template>Save As Reusable Flyer</button>` : ""}<button type="button" class="secondary" data-export-printable-pdf="${kind}">Export PDF</button><button type="submit">Save ${printableKindLabel(kind)}</button></div>
+      <div class="actions"><button type="button" class="secondary" data-add-printable-block="${kind}">Add Content Block</button>${kind === "illnessNotice" ? `<button type="button" class="secondary" data-save-illness-template>Save As Reusable Flyer</button><button type="button" class="secondary" data-copy-illness-email>Copy Email Text</button>` : ""}<button type="button" class="secondary" data-export-printable-pdf="${kind}">Export PDF</button><button type="submit">Save ${printableKindLabel(kind)}</button></div>
     </div>
     <div class="voice-page-wrap" data-printable-preview>${renderPrintablePreviewHtml(kind, draft)}</div>
   </form>`;
@@ -6535,6 +6544,7 @@ function updatePrintableDraftFromForm(kind, form) {
   draft.title = form.title?.value?.trim() || printableKindLabel(kind);
   draft.subtitle = form.subtitle?.value?.trim() || "";
   draft.classroom = form.classroom?.value?.trim() || "";
+  if(kind==="illnessNotice"){draft.noticeSpaceId=form.noticeSpaceId?.value||"";const selected=sharedSpaceRows.find(x=>x.id===draft.noticeSpaceId);draft.noticeSchoolId=selected?.schoolId||"";if(selected)draft.classroom=getSchoolNameById(selected.schoolId)+" / "+selected.path;}
   draft.noticeDate = form.noticeDate?.value || todayIso();
   draft.month = form.month?.value || state.villageVoiceSelectedMonth;
   draft.footer = form.footer?.value?.trim() || "Oak Village Academy";
@@ -7032,13 +7042,13 @@ async function saveCampusCareStatus(form) {
 async function hideCampusCareLocation(id){ await updateDoc(doc(db,"campusCareLocations",id), { active:false, updatedAt:serverTimestamp() }); await loadCampusCaresAdmin(); }
 async function hideCampusCareStatus(id){ await updateDoc(doc(db,"campusCareStatuses",id), { active:false, updatedAt:serverTimestamp() }); await loadCampusCaresAdmin(); }
 async function submitCampusCareRequest(form) {
-  const loc = state.campusCareLocations.find(l=>l.id===form.buildingId.value);
+  const loc = state.campusCareLocations.find(l=>l.id===(form.buildingId?.value||""));
   const schoolId = requiredSchoolFromForm(form);
   const schoolIds = [schoolId];
   const taskRef = doc(collection(db,"campusCareTasks"));
   const taskPayload = {
     usedName: form.usedName.value.trim(), submittedByUid: state.session.uid, submittedByName: getUserUsedName(state.session),
-    schoolId, schoolIds, buildingId: form.buildingId.value, buildingName: loc?.building || "", sublocation: form.sublocation.value,
+    schoolId, schoolIds, buildingId: form.buildingId?.value||"", buildingName: loc?.building || "", sublocation: form.sublocation?.value||"", ...sharedCampusPayload(form,schoolId),
     taskNeeded: form.taskNeeded.value.trim(), additionalInfo: form.additionalInfo.value.trim(),
     statusId: "", statusName: "", statusColor: "",
     assignedToUids: [], assignedToNames: [], leaderNotes: [], statusUpdates: [], active:true, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
@@ -7454,13 +7464,13 @@ async function removeCampusDiscussion(form) {
 async function createCampusTaskFromDiscussion(form) {
   const discussion = state.campusCareDiscussions.find(d=>d.id===form.discussionId.value); if(!discussion) return;
   requireRecordActiveSchool(discussion);
-  const loc = state.campusCareLocations.find(l=>l.id===form.buildingId.value);
+  const loc = state.campusCareLocations.find(l=>l.id===(form.buildingId?.value||""));
   const taskRef = doc(collection(db,"campusCareTasks"));
   const leaderNotes = (discussion.notes||[]).map(n=>({ ...n, text:`Discussion note: ${n.text||""}` }));
   if (discussion.proposedSolution) leaderNotes.push({ text:`Proposed solution: ${discussion.proposedSolution}`, byUid:discussion.approvedByUid||state.session.uid, byName:discussion.approvedByName||getUserUsedName(state.session), at:new Date().toISOString() });
   await setDoc(taskRef, {
     usedName: discussion.createdByName || getUserUsedName(state.session), submittedByUid: discussion.createdByUid || state.session.uid, submittedByName: discussion.createdByName || getUserUsedName(state.session),
-    schoolId: recordSchoolIds(discussion)[0], schoolIds: [recordSchoolIds(discussion)[0]], buildingId: form.buildingId.value, buildingName: loc?.building || "", sublocation: form.sublocation.value,
+    schoolId: recordSchoolIds(discussion)[0], schoolIds: [recordSchoolIds(discussion)[0]], buildingId: form.buildingId?.value||"", buildingName: loc?.building || "", sublocation: form.sublocation?.value||"", ...sharedCampusPayload(form,recordSchoolIds(discussion)[0]),
     taskNeeded: form.taskNeeded.value.trim(), additionalInfo: form.additionalInfo.value.trim(), statusId:"", statusName:"", statusColor:"",
     assignedToUids: [], assignedToNames: [], leaderNotes, statusUpdates: [], sourceDiscussionId: discussion.id, active:true, createdAt:serverTimestamp(), updatedAt:serverTimestamp()
   });
@@ -7468,7 +7478,7 @@ async function createCampusTaskFromDiscussion(form) {
   state.modal=null; state.campusCaresTab="all"; await Promise.all([loadCampusCareTasks(), loadCampusCareDiscussions()]); renderCampusCaresTool(); showToast("Discussion converted to a Campus Cares task.");
 }
 function renderCampusCaresAdminTab(){
-  return `<div class="grid two"><div class="card subtle-card"><h3>Locations</h3><button type="button" data-modal="addCampusCareLocation">Add Building / Sublocations</button><div class="admin-list">${state.campusCareLocations.map(l=>`<div class="admin-list-row"><span><strong>${escapeHtml(l.building)}</strong><small>${escapeHtml((l.sublocations||[]).join(", "))}</small></span><span><button type="button" class="small secondary" data-edit-campus-location="${l.id}">Edit</button><button type="button" class="small danger" data-delete-campus-location="${l.id}">Hide</button></span></div>`).join("") || `<div class="empty">No locations yet.</div>`}</div></div><div class="card subtle-card"><h3>Status List</h3><button type="button" data-modal="addCampusCareStatus">Add Status</button><div class="admin-list">${state.campusCareStatuses.map(st=>`<div class="admin-list-row" style="border-left:8px solid ${st.color||'#fff7cc'}"><span><strong>${escapeHtml(st.name)}</strong><small>${escapeHtml(st.color||"")}</small></span><span><button type="button" class="small secondary" data-edit-campus-status="${st.id}">Edit</button><button type="button" class="small danger" data-delete-campus-status="${st.id}">Hide</button></span></div>`).join("") || `<div class="empty">No statuses yet.</div>`}</div></div></div>`;
+  return `<div class="grid two"><div class="card subtle-card"><h3>Legacy locations</h3><p class="helper">New spaces are managed centrally in Locations & Spaces. Existing records are preserved.</p><button type="button" data-tool="spaces">Open Locations & Spaces</button><div class="admin-list">${state.campusCareLocations.map(l=>`<div class="admin-list-row"><span><strong>${escapeHtml(l.building)}</strong><small>${escapeHtml((l.sublocations||[]).join(", "))}</small></span><span><button type="button" class="small secondary" data-edit-campus-location="${l.id}">Edit</button><button type="button" class="small danger" data-delete-campus-location="${l.id}">Hide</button></span></div>`).join("") || `<div class="empty">No locations yet.</div>`}</div></div><div class="card subtle-card"><h3>Status List</h3><button type="button" data-modal="addCampusCareStatus">Add Status</button><div class="admin-list">${state.campusCareStatuses.map(st=>`<div class="admin-list-row" style="border-left:8px solid ${st.color||'#fff7cc'}"><span><strong>${escapeHtml(st.name)}</strong><small>${escapeHtml(st.color||"")}</small></span><span><button type="button" class="small secondary" data-edit-campus-status="${st.id}">Edit</button><button type="button" class="small danger" data-delete-campus-status="${st.id}">Hide</button></span></div>`).join("") || `<div class="empty">No statuses yet.</div>`}</div></div></div>`;
 }
 function renderCampusCaresTool(){
   state.currentView="campusCares";
@@ -7489,12 +7499,12 @@ function renderCampusCaresTool(){
 }
 function renderCampusCareSubmitForm(){
   const u=state.session||{}; const defaultBuilding=u.defaultCampusCareBuildingId||""; const loc=state.campusCareLocations.find(l=>l.id===defaultBuilding)||state.campusCareLocations[0]; const defaultSub=u.defaultCampusCareSublocation||"";
-  return `<form id="campusCareRequestForm" class="stack">${schoolContextField()}<label>Used Name<input name="usedName" required value="${escapeHtml(getUserUsedName(u))}"></label><div class="grid two"><label>Building<select name="buildingId" data-campus-building required>${state.campusCareLocations.map(l=>`<option value="${l.id}" ${loc?.id===l.id?'selected':''}>${escapeHtml(l.building)}</option>`).join('')}</select></label><label>Sublocation<select name="sublocation" data-campus-sublocation required>${(loc?.sublocations||[]).map(sl=>`<option ${defaultSub===sl?'selected':''}>${escapeHtml(sl)}</option>`).join('')}</select></label></div><label>Task Needed<input name="taskNeeded" required maxlength="160" placeholder="What needs to be done?"></label><label>Additional Information <input name="additionalInfo" maxlength="240" placeholder="Optional details"></label><button>Submit Request</button></form>`;
+  return `<form id="campusCareRequestForm" class="stack">${schoolContextField()}<label>Used Name<input name="usedName" required value="${escapeHtml(getUserUsedName(u))}"></label>${sharedSpaceRows.some(x=>x.available&&allowedSchoolIds().includes(x.schoolId))?sharedCampusFields(activeSchoolContext()):`<div class="grid two legacy-space"><label>Building<select name="buildingId" data-campus-building required>${state.campusCareLocations.map(l=>`<option value="${l.id}" ${loc?.id===l.id?'selected':''}>${escapeHtml(l.building)}</option>`).join('')}</select></label><label>Sublocation<select name="sublocation" data-campus-sublocation required>${(loc?.sublocations||[]).map(sl=>`<option ${defaultSub===sl?'selected':''}>${escapeHtml(sl)}</option>`).join('')}</select></label></div>`}<label>Task Needed<input name="taskNeeded" required maxlength="160" placeholder="What needs to be done?"></label><label>Additional Information <input name="additionalInfo" maxlength="240" placeholder="Optional details"></label><button>Submit Request</button></form>`;
 }
 function campusTasksForTab(tab){ let tasks=state.campusCareTasks.filter(t=>t.active!==false).filter(t=>campusTaskInUserScope(t)); if(tab==='submitted') tasks=tasks.filter(t=>t.submittedByUid===state.session.uid&&!isCampusCompleted(t)); if(tab==='assigned') tasks=tasks.filter(t=>(t.assignedToUids||[]).includes(state.session.uid)&&!isCampusCompleted(t)); if(tab==='all') tasks=tasks.filter(t=>!isCampusCompleted(t)); if(tab==='completed') tasks=tasks.filter(isCampusCompleted); return tasks; }
 function campusStatusDisplay(t) { const updates = campusNoteList(t.statusUpdates||[]); if (!updates.length) return `<span class="muted">No status update yet.</span>`; const latest=updates[updates.length-1]; return `<div class="inline-status-update"><strong>${escapeHtml(latest.byName||'Status')}</strong> <small>${campusShortStamp(latest.at)}</small><p>${escapeHtml(latest.text||'')}</p></div>`; }
 function renderCampusCareTable(tab,canManage){ const tasks=campusTasksForTab(tab); return `<div class="sheet-scroll"><table class="campus-sheet"><thead><tr><th>Status</th><th>Submitted</th><th>Submitted By</th><th>Location</th><th>Task Needed</th><th>Additional Info</th><th>Status Update</th><th>Assign Task</th></tr></thead><tbody>${tasks.map(t=>renderCampusCareRow(t,canManage)).join('') || `<tr><td colspan="8" class="empty">No tasks here yet.</td></tr>`}</tbody></table></div>`; }
-function renderCampusCareRow(t,canManage){ const st=getCampusStatus(t.statusId); const statusCell = canManage ? `<select data-campus-status-change="${t.id}"><option value="" ${!t.statusId?'selected':''}>No status</option>${state.campusCareStatuses.map(s=>`<option value="${s.id}" ${s.id===t.statusId?'selected':''}>${escapeHtml(s.name)}</option>`).join('')}</select>` : escapeHtml(st.name || ""); const assignCell = canManage ? `<button type="button" class="small secondary" data-campus-assign="${t.id}">Assign (${(t.assignedToNames||[]).length})</button>` : escapeHtml((t.assignedToNames||[]).join(', ')); return `<tr style="background:${st.color||t.statusColor||''}"><td>${statusCell}</td><td>${campusDate(t.createdAt)}<br><small>${campusTime(t.createdAt)}</small></td><td>${escapeHtml(t.usedName||t.submittedByName||'')}</td><td>${escapeHtml(`${t.buildingName||''}, ${t.sublocation||''}`)}</td><td>${escapeHtml(t.taskNeeded||'')}</td><td>${escapeHtml(t.additionalInfo||'')}</td><td>${campusStatusDisplay(t)}${canManage?`<button type="button" class="small secondary" data-campus-notes="${t.id}">Notes / Status</button>`:''}</td><td>${assignCell}</td></tr>`; }
+function renderCampusCareRow(t,canManage){ const st=getCampusStatus(t.statusId); const statusCell = canManage ? `<select data-campus-status-change="${t.id}"><option value="" ${!t.statusId?'selected':''}>No status</option>${state.campusCareStatuses.map(s=>`<option value="${s.id}" ${s.id===t.statusId?'selected':''}>${escapeHtml(s.name)}</option>`).join('')}</select>` : escapeHtml(st.name || ""); const assignCell = canManage ? `<button type="button" class="small secondary" data-campus-assign="${t.id}">Assign (${(t.assignedToNames||[]).length})</button>` : escapeHtml((t.assignedToNames||[]).join(', ')); return `<tr style="background:${st.color||t.statusColor||''}"><td>${statusCell}</td><td>${campusDate(t.createdAt)}<br><small>${campusTime(t.createdAt)}</small></td><td>${escapeHtml(t.usedName||t.submittedByName||'')}</td><td>${escapeHtml(t.spacePath||[t.buildingName,t.sublocation].filter(Boolean).join(", "))}</td><td>${escapeHtml(t.taskNeeded||'')}</td><td>${escapeHtml(t.additionalInfo||'')}</td><td>${campusStatusDisplay(t)}${canManage?`<button type="button" class="small secondary" data-campus-notes="${t.id}">Notes / Status</button>`:''}</td><td>${assignCell}</td></tr>`; }
 
 function renderCampusDiscussionsTab(canManage) {
   const discussions=activeCampusDiscussions();
@@ -7542,7 +7552,7 @@ function renderSystemAdmin() {
       ${state.adminTab === "firebaseMonitor" && isSystemAdmin(state.session) ? monitorHTML() : ""}
       ${state.adminTab === "schools" ? `
         <div class="actions" style="justify-content:flex-start;">
-          <button data-modal="addSchool">Add New School</button>
+          <button data-modal="addSchool">Add New School</button><button data-tool="spaces">Locations & Spaces</button>
         </div>
         <div class="name-grid admin-name-grid">
           ${state.schools.length ? state.schools.map(s => `
@@ -7969,7 +7979,7 @@ if (state.modal.type === "addMoneyRequestType" || state.modal.type === "editMone
   }
   if (state.modal.type === "campusDiscussionToTask") {
     const d = state.modal.discussion || {}; const loc = state.campusCareLocations[0];
-    return `<div class="modal-backdrop"><form class="modal card wide-modal" id="campusDiscussionToTaskForm"><h2>Make Campus Cares Task</h2><input type="hidden" name="discussionId" value="${d.id||''}"><label>Task Needed<input name="taskNeeded" required value="${escapeHtml(d.title||'')}"></label><label>Additional Info<textarea name="additionalInfo" rows="3">${escapeHtml((d.description||'') + (d.proposedSolution ? '\n\nProposed solution: ' + d.proposedSolution : ''))}</textarea></label><div class="grid two"><label>Building<select name="buildingId" data-campus-building required>${state.campusCareLocations.map(l=>`<option value="${l.id}" ${loc?.id===l.id?'selected':''}>${escapeHtml(l.building)}</option>`).join('')}</select></label><label>Sublocation<select name="sublocation" data-campus-sublocation required>${(loc?.sublocations||[]).map(sl=>`<option>${escapeHtml(sl)}</option>`).join('')}</select></label></div><div class="actions"><button>Create Task</button><button type="button" class="secondary" data-close-modal>Cancel</button></div></form></div>`;
+    return `<div class="modal-backdrop"><form class="modal card wide-modal" id="campusDiscussionToTaskForm"><h2>Make Campus Cares Task</h2><input type="hidden" name="discussionId" value="${d.id||''}"><label>Task Needed<input name="taskNeeded" required value="${escapeHtml(d.title||'')}"></label><label>Additional Info<textarea name="additionalInfo" rows="3">${escapeHtml((d.description||'') + (d.proposedSolution ? '\n\nProposed solution: ' + d.proposedSolution : ''))}</textarea></label>${sharedSpaceRows.some(x=>x.available&&x.schoolId===recordSchoolIds(d)[0])?sharedCampusFields(recordSchoolIds(d)[0]):`<div class="grid two legacy-space"><label>Building<select name="buildingId" data-campus-building required>${state.campusCareLocations.map(l=>`<option value="${l.id}" ${loc?.id===l.id?'selected':''}>${escapeHtml(l.building)}</option>`).join('')}</select></label><label>Sublocation<select name="sublocation" data-campus-sublocation required>${(loc?.sublocations||[]).map(sl=>`<option>${escapeHtml(sl)}</option>`).join('')}</select></label></div>`}<div class="actions"><button>Create Task</button><button type="button" class="secondary" data-close-modal>Cancel</button></div></form></div>`;
   }
   if (state.modal.type === "nukeCampusCareRequests") {
     return `<div class="modal-backdrop"><form class="modal card" id="nukeCampusCareRequestsForm" autocomplete="off"><h2>Nuke all Campus Cares requests?</h2><p class="helper">This will delete every Campus Cares request. Enter your password to confirm.</p>${passwordFieldHtml("password", "Password")}${modalErrorHtml()}<div class="actions"><button class="danger">Delete All Campus Cares Requests</button><button type="button" class="secondary" data-close-modal>Cancel</button></div></form></div>`;
@@ -9894,6 +9904,7 @@ async function refreshWeatherNow(){
   finally{weatherBusy=false;updateWeatherHeader();if(state.currentView==='weatherWatch')renderWeatherWatch();}
 }
 
+const spacesTool=createSpaces({app:$app,db,collection,doc,getDocs,setDoc,updateDoc,runTransaction,serverTimestamp,esc:escapeHtml,schools:()=>state.schools,ids:()=>allowedSchoolIds(),session:()=>state.session,admin:()=>canUseSystemAdmin(state.session),view:()=>state.currentView,shell:pageShell,toast:showToast});
 const musicTool=createMusic({app,db,session:()=>state.session,pageShell,toast:showToast,isOpen:()=>state.currentView==="music" && !!state.session});
 const notesTool=createNotes({db,session:()=>state.session,pageShell,toast:showToast});
 const linksTool=createLinksTool({
@@ -9934,6 +9945,7 @@ function renderCurrentView() {
     return;
   }
 
+  if (["maps","spaces"].includes(state.currentView)) { spacesTool.render(); return; }
   if (state.currentView === "music") { musicTool.render(); return; }
   if (state.currentView === "notes") { notesTool.render(); return; }
   if (state.currentView === "links") { linksTool.render(); return; }
@@ -10189,6 +10201,8 @@ $app.addEventListener("change", async (e) => {
     return;
   }
 
+  if(e.target.matches("[data-notice-space]")){const x=sharedSpaceRows.find(x=>x.id===e.target.value);if(x)e.target.form.classroom.value=getSchoolNameById(x.schoolId)+" / "+x.path;renderPrintablePreviewOnly("illnessNotice");return;}
+  if(e.target.matches("[name=schoolId]")&&e.target.form?.id==="campusCareRequestForm"){const sel=e.target.form.querySelector("[data-shared-campus]");if(sel)sel.innerHTML=`<option value="">Select location / space</option>${sharedSpaceOptions(e.target.value)}`;}
   if (e.target.matches("[data-campus-building]")) {
     const loc = state.campusCareLocations.find(l => l.id === e.target.value);
     const sub = e.target.closest("form")?.querySelector("[data-campus-sublocation]");
@@ -10480,6 +10494,7 @@ $app.addEventListener("click", async (e) => {
     return;
   }
 
+  if (await spacesTool.click(e)) return;
   if (await musicTool.click(e)) return;
   if (await notesTool.click(e)) return;
   if (await linksTool.click(e)) return;
@@ -10698,6 +10713,7 @@ $app.addEventListener("click", async (e) => {
   const exportPrintableKind = e.target.closest("[data-export-printable-pdf]")?.dataset.exportPrintablePdf;
   if (exportPrintableKind) { exportPrintablePdf(exportPrintableKind); return; }
   if (e.target.closest("[data-export-door-pdf]")) { exportDoorPdf(); return; }
+  if(e.target.closest("[data-copy-illness-email]")){const form=document.getElementById("illnessNoticeForm");const d=updatePrintableDraftFromForm("illnessNotice",form);const text=[d.title,"Location: "+(d.classroom||"Not specified"),"Date: "+d.noticeDate,...normalizePrintableLayout(d,"illnessNotice").flat().map(id=>{const b=getPrintableBlock(d,"illnessNotice",id);return [b.title,b.content].filter(Boolean).join("\n")}),d.footer].filter(Boolean).join("\n\n");try{await navigator.clipboard.writeText(text);showToast("Email text copied")}catch{prompt("Copy email text",text)}return;}
   if (e.target.closest("[data-save-illness-template]")) { await saveIllnessTemplate(); return; }
   const illnessTemplateId = e.target.closest("[data-load-illness-template]")?.dataset.loadIllnessTemplate;
   if (illnessTemplateId) { loadIllnessTemplate(illnessTemplateId); return; }
@@ -11014,6 +11030,7 @@ $app.addEventListener("click", async (e) => {
   }
 
   if (toolId && !canOpenTool(state.session, toolId)) { showToast("This tool is not available for your account."); return; }
+  if (["maps","spaces"].includes(toolId)) { state.currentView=toolId; await spacesTool.open(); return; }
   if (toolId === "music") { state.currentView="music"; await musicTool.open(); return; }
   if (toolId === "notes") { state.currentView="notes"; await notesTool.open(); return; }
   if (toolId === "links") { state.currentView="links"; linksTool.open(); return; }
@@ -12466,3 +12483,4 @@ configureMonitor(()=>state.currentView,()=>isSystemAdmin(state.session));
 $app.addEventListener("input",e=>notesTool.change(e));
 $app.addEventListener("change",e=>notesTool.change(e));
 $app.addEventListener("change",e=>musicTool.change(e));
+$app.addEventListener("change",e=>spacesTool.change(e));
