@@ -1,15 +1,15 @@
-import {locationTree} from "./location-tree.js?v=320";
-import {createSpaces} from "./spaces-tool.js?v=320";
-import {createMusic} from "./music-tool.js?v=320";
-import {createNotes} from "./notes-tool.js?v=320";
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=320";
-import {createLinksTool} from "./links-tool.js?v=320";
-import {createEvents} from "./events-tool.js?v=320";
-import {createVillageForms} from "./village-forms.js?v=320";
-import {createHuddle} from "./huddle.js?v=320";
-import {createWorkspace} from "./onboarding-workspace.js?v=320";
-import {CONTENT} from "./onboarding-content.js?v=320";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=320";
+import {locationTree} from "./location-tree.js?v=321";
+import {createSpaces} from "./spaces-tool.js?v=321";
+import {createMusic} from "./music-tool.js?v=321";
+import {createNotes} from "./notes-tool.js?v=321";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=321";
+import {createLinksTool} from "./links-tool.js?v=321";
+import {createEvents} from "./events-tool.js?v=321";
+import {createVillageForms} from "./village-forms.js?v=321";
+import {createHuddle} from "./huddle.js?v=321";
+import {createWorkspace} from "./onboarding-workspace.js?v=321";
+import {CONTENT} from "./onboarding-content.js?v=321";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=321";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -37,9 +37,9 @@ import {
   deleteDoc,
   query,
   where,
-  orderBy,
+  orderBy, limit,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=320";
+} from "./firebase-monitor.js?v=321";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -51,7 +51,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v320-map-save-status";
+const VV_APP_VERSION = "v321-map-workspace";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -9904,7 +9904,7 @@ async function refreshWeatherNow(){
   finally{weatherBusy=false;updateWeatherHeader();if(state.currentView==='weatherWatch')renderWeatherWatch();}
 }
 
-const spacesTool=createSpaces({app:$app,db,collection,doc,getDocs,setDoc,updateDoc,runTransaction,serverTimestamp,esc:escapeHtml,schools:()=>state.schools,ids:()=>allowedSchoolIds(),session:()=>state.session,admin:()=>canUseSystemAdmin(state.session),view:()=>state.currentView,shell:pageShell,toast:showToast});
+const spacesTool=createSpaces({app:$app,db,collection,doc,getDocs,setDoc,updateDoc,runTransaction,serverTimestamp,query,orderBy,limit,exit:()=>renderHome(),esc:escapeHtml,schools:()=>state.schools,ids:()=>allowedSchoolIds(),session:()=>state.session,admin:()=>canUseSystemAdmin(state.session),view:()=>state.currentView,shell:pageShell,toast:showToast});
 const musicTool=createMusic({app,db,session:()=>state.session,pageShell,toast:showToast,isOpen:()=>state.currentView==="music" && !!state.session});
 const notesTool=createNotes({db,session:()=>state.session,pageShell,toast:showToast});
 const linksTool=createLinksTool({
