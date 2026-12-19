@@ -1,4 +1,4 @@
-import {locationTree} from './location-tree.js?v=321';
+import {locationTree} from './location-tree.js?v=322';
 // Plan only new records; existing matching siblings are reused, never overwritten.
 export function planSpaceCopy(source,destination,selected,parent,makeId){
  const rows=locationTree(source), target=destination.map(x=>({...x})), ids=new Map(), writes=[];

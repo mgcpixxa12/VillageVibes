@@ -1,15 +1,15 @@
-import {locationTree} from "./location-tree.js?v=321";
-import {createSpaces} from "./spaces-tool.js?v=321";
-import {createMusic} from "./music-tool.js?v=321";
-import {createNotes} from "./notes-tool.js?v=321";
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=321";
-import {createLinksTool} from "./links-tool.js?v=321";
-import {createEvents} from "./events-tool.js?v=321";
-import {createVillageForms} from "./village-forms.js?v=321";
-import {createHuddle} from "./huddle.js?v=321";
-import {createWorkspace} from "./onboarding-workspace.js?v=321";
-import {CONTENT} from "./onboarding-content.js?v=321";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=321";
+import {locationTree} from "./location-tree.js?v=322";
+import {createSpaces} from "./spaces-tool.js?v=322";
+import {createMusic} from "./music-tool.js?v=322";
+import {createNotes} from "./notes-tool.js?v=322";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=322";
+import {createLinksTool} from "./links-tool.js?v=322";
+import {createEvents} from "./events-tool.js?v=322";
+import {createVillageForms} from "./village-forms.js?v=322";
+import {createHuddle} from "./huddle.js?v=322";
+import {createWorkspace} from "./onboarding-workspace.js?v=322";
+import {CONTENT} from "./onboarding-content.js?v=322";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=322";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -39,7 +39,7 @@ import {
   where,
   orderBy, limit,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=321";
+} from "./firebase-monitor.js?v=322";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -51,7 +51,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v321-map-workspace";
+const VV_APP_VERSION = "v322-map-dashboard";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
