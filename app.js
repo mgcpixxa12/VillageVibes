@@ -51,7 +51,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v323-map-versions-pdf";
+const VV_APP_VERSION = "v324-admin-tool-visibility";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -303,13 +303,12 @@ function getCampusCaresOpenPreference() { return getToolPrefs().campusCaresOpenM
 function setCampusCaresOpenPreference(mode) { const prefs=getToolPrefs(); prefs.campusCaresOpenMode=mode; saveToolPrefs(prefs); }
 function isToolBookmarked(toolId) { return (getToolPrefs().bookmarks || []).includes(toolId); }
 function isToolHidden(toolId) { return (getToolPrefs().hidden || []).includes(toolId); }
-function getToolConfig(toolKey) { return state.appTools.find(t => t.key === toolKey) || {}; }
+function getToolConfig(toolKey) { return state.appTools.find(t => (t.key || t.id) === toolKey) || {}; }
 function isToolActive(toolKey) {
   return getToolConfig(toolKey).active !== false;
 }
 function canOpenTool(user, toolKey) {
-  if (!isToolActive(toolKey)) return false;
-  return getAvailableTools(user).some(t => t.id === toolKey);
+  return !!user && getAvailableTools(user).some(t => t.id === toolKey);
 }
 function getToolDisplay(tool) {
   const cfg = getToolConfig(tool.id);
@@ -321,26 +320,33 @@ function orderToolsForHome(tools) {
   const idx = new Map((prefs.order || []).map((id, i) => [id, i]));
   return [...tools].sort((a,b)=>(idx.has(a.id)?idx.get(a.id):999)-(idx.has(b.id)?idx.get(b.id):999) || String(a.title).localeCompare(String(b.title)));
 }
-const TOOL_LOGO_ASSETS = {"moneyRequests": "moneyRequests", "campusCares": "campusCares", "photoPrint": "photoPrint", "coreChampion": "coreChampion", "villageVoice": "villageVoice", "curriculum": "curriculum", "villageForms": "villageForms", "huddle": "huddle", "appCamera": "appCamera", "onboarding": "onboarding", "calendar": "calendar", "permissions": "permissions", "oleKits": "oleKits", "events": "events"};
+const TOOL_LOGO_ASSETS = {"moneyRequests": "moneyRequests", "campusCares": "campusCares", "photoPrint": "photoPrint", "coreChampion": "coreChampion", "villageVoice": "villageVoice", "curriculum": "curriculum", "villageForms": "villageForms", "huddle": "huddle", "appCamera": "appCamera", "onboarding": "onboarding", "calendar": "calendar", "permissions": "permissions", "oleKits": "oleKits", "events": "events", "spaces":"spaces", "maps":"maps", "music":"music", "notes":"notes", "links":"links", "weatherWatch":"weatherWatch"};
 function toolLogoAsset(id){const key=TOOL_LOGO_ASSETS[id];return key?`tool-logos/${key}.png`:"";}
 function renderToolTile(tool, extraClass = "") {
   const t = getToolDisplay(tool);
-  const bookmarked = isToolBookmarked(t.id);
-  return `<div class="home-tool-wrap ${extraClass}" draggable="true" data-drag-tool="${t.id}" data-tool-card="${t.id}">
+  const bookmarked = isToolBookmarked(t.id), admin=hasFullDevAccess(state.session), active=isToolActive(t.id);
+  const availability=active?(t.id==="spaces"?"Admin only":"Active"):"Hidden";
+  const rolloutTip=active?`Hide ${t.title} from other users`:`Activate ${t.title} for eligible users`;
+  return `<div class="home-tool-wrap ${admin?'vv-admin-tool':''} ${admin&&!active?'vv-tool-rollout-hidden':''} ${extraClass}" draggable="true" data-drag-tool="${t.id}" data-tool-card="${t.id}">
     <button class="tool-tile square-tool-tile" data-tool="${t.id}" type="button">
-      ${t.imageData ? `<img class="tool-tile-image" src="${t.imageData}" alt="${escapeHtml(t.title)}" />` : t.id !== "events" && toolLogoAsset(t.id) ? `<img class="tool-tile-image vv-fresh-tool-icon" src="${toolLogoAsset(t.id)}" alt="" loading="lazy" />` : `<div class="tool-icon">${t.icon}</div>`}
-      <h3>${t.title}</h3>
+      ${t.imageData ? `<img class="tool-tile-image" src="${escapeHtml(t.imageData)}" alt="${escapeHtml(t.title)}" />` : toolLogoAsset(t.id) ? `<img class="tool-tile-image vv-fresh-tool-icon" src="${toolLogoAsset(t.id)}" alt="" loading="lazy" />` : `<div class="tool-icon">${t.icon}</div>`}
+      <h3>${escapeHtml(t.title)}</h3>
     </button>
+    ${admin?`<button class="mini-icon-button vv-home-rollout ${active?'is-active':'is-hidden'}" type="button" data-toggle-tool-active="${escapeHtml(t.id)}" aria-label="${escapeHtml(availability+': '+rolloutTip)}" aria-pressed="${active}" title="${escapeHtml(t.id==='spaces'?'Locations & Spaces remains restricted to administrators. '+rolloutTip:rolloutTip)}" ${appToolsReady&& !toolRolloutPending.has(t.id)?'':'disabled'}><span class="vv-rollout-dot" aria-hidden="true"></span>${toolRolloutPending.has(t.id)?'Saving…':appToolsReady?availability:appToolsError?'Unavailable':'Checking…'}</button>`:''}
     <div class="tool-tile-controls">
       ${t.id === "campusCares" ? `<button class="mini-icon-button" type="button" title="Tool settings" aria-label="Campus Cares settings" data-campus-open-menu>⋯</button>` : ""}
       <button class="mini-icon-button" type="button" title="${bookmarked ? "Unpin" : "Pin to sidebar"}" aria-label="${bookmarked ? "Unpin" : "Pin to sidebar"} ${escapeHtml(t.title)}" data-bookmark-tool="${t.id}">${bookmarked ? "★" : "☆"}</button>
 
-      <button class="mini-icon-button" type="button" title="Hide tool" aria-label="Hide ${escapeHtml(t.title)}" data-hide-tool="${t.id}">×</button>
+      ${admin?"":`<button class="mini-icon-button" type="button" title="Hide tool from my home" aria-label="Hide ${escapeHtml(t.title)} from my home" data-hide-tool="${t.id}">×</button>`}
       ${t.id === "campusCares" ? `<div class="tool-tile-menu" data-campus-open-menu-panel><strong>Open Campus Cares to:</strong><button type="button" data-campus-open-mode="submitPopup">Submit Request popup</button><button type="button" data-campus-open-mode="tool">Open the tool</button><button type="button" data-campus-open-mode="submitted">View Your Submissions</button></div>` : ""}
     </div>
   </div>`;
 }
-function getUnreadNotificationCount() { return state.notifications.filter(n => !notificationRead(n)).length; }
+function rolloutNotificationVisible(n) {
+  const key=n?.toolKey||n?.tool;
+  return !key||hasFullDevAccess(state.session)||(appToolsKnown&&isToolActive(key));
+}
+function getUnreadNotificationCount() { return state.notifications.filter(rolloutNotificationVisible).filter(n => !notificationRead(n)).length; }
 function notificationRead(n){return n.readBy?.includes(state.session?.uid) || (!n.readBy && n.read === true);}
 
 function saveLastSelectedSchool(schoolId) {
@@ -1400,11 +1406,63 @@ async function saveBrandingSettings(form) {
   showToast("Branding saved.");
 }
 
-async function loadAppTools() {
-  try {
-    const snap = await getDocs(collection(db, "appTools"));
-    state.appTools = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-  } catch (err) { state.appTools = []; }
+// Shared rollout configuration: one Firestore subscription per signed-in user.
+let appToolsUnsubscribe=null, appToolsUid=null, appToolsPromise=null, appToolsReady=false, appToolsKnown=false, appToolsError=false, appToolsGeneration=0, appToolsResolve=null;
+const toolRolloutPending=new Set(), toolImageDrafts=new Map();
+function stopAppTools(){appToolsGeneration++;appToolsResolve?.();appToolsResolve=null;appToolsUnsubscribe?.();appToolsUnsubscribe=null;appToolsUid=null;appToolsPromise=null;appToolsReady=false;appToolsKnown=false;appToolsError=false;toolRolloutPending.clear();toolImageDrafts.clear();state.appTools=[];}
+function rolloutSignature(rows){return JSON.stringify([...rows].map(r=>[r.key||r.id,r.active!==false,r.name||"",r.description||"",r.imageData||""]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));}
+function syncRolloutUI(){
+  if(!state.session)return;
+  if(state.currentView==="home"&&!state.modal){
+    const search=document.querySelector("[data-home-tool-search]"),focus=search&&document.activeElement===search,pos=focus?search.selectionStart:null;
+    renderHome();if(focus){const next=document.querySelector("[data-home-tool-search]");next?.focus();if(pos!==null)next?.setSelectionRange(pos,pos);}
+  }else if(!hasFullDevAccess(state.session)){
+    // Avoid remounting an active editor and losing work. Remove disabled navigation
+    // immediately; subsequent navigation is checked against the live config.
+    document.querySelectorAll(".vv-side-links [data-tool], .vv-mobile-navigation [data-tool]").forEach(b=>{if(!canOpenTool(state.session,b.dataset.tool))b.remove();});
+    if(!canOpenTool(state.session,"weatherWatch"))document.querySelector(".vv-weather-strip")?.remove();
+    const badge=document.querySelector(".notification-button");if(badge){const count=getUnreadNotificationCount();badge.innerHTML=`🔔${count?`<span>${count}</span>`:""}`;}
+    const panel=document.querySelector(".notification-panel");if(panel){const holder=document.createElement("div");holder.innerHTML=renderNotificationsPanel();panel.replaceWith(holder.firstElementChild);}
+  }
+}
+async function loadAppTools({retry=false}={}){
+  const uid=state.session?.uid;
+  if(!uid){stopAppTools();return;}
+  if(!retry&&appToolsUid===uid&&appToolsUnsubscribe)return appToolsPromise;
+  const previous=appToolsUid===uid?state.appTools:[],known=appToolsUid===uid&&appToolsKnown;stopAppTools();state.appTools=previous;appToolsKnown=known;
+  const token=appToolsGeneration;appToolsUid=uid;
+  let resolveReady,settled=false;appToolsPromise=new Promise(resolve=>{resolveReady=resolve;});
+  const done=()=>{if(!settled){settled=true;resolveReady();}};appToolsResolve=done;
+  const error=err=>{if(token!==appToolsGeneration)return;console.warn("Tool visibility updates unavailable:",err);appToolsError=true;appToolsReady=false;appToolsUnsubscribe?.();appToolsUnsubscribe=null;done();syncRolloutUI();};
+  const timer=setTimeout(()=>{if(token!==appToolsGeneration||settled)return;appToolsError=true;done();syncRolloutUI();},5000);
+  try{
+    appToolsUnsubscribe=onSnapshot(collection(db,"appTools"),{includeMetadataChanges:true},snap=>{
+      if(token!==appToolsGeneration||state.session?.uid!==uid)return;
+      // Do not expose disabled tools from an incomplete cached snapshot.
+      // A prior confirmed configuration remains usable while offline.
+      if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites){if(snap.metadata?.fromCache&&appToolsReady){appToolsReady=false;appToolsError=true;syncRolloutUI();}return;}
+      const before=rolloutSignature(state.appTools),wasReady=appToolsReady,wasError=appToolsError;
+      state.appTools=snap.docs.map(d=>({id:d.id,...d.data()}));
+      appToolsReady=true;appToolsKnown=true;appToolsError=false;clearTimeout(timer);
+      const changed=before!==rolloutSignature(state.appTools)||wasReady!==appToolsReady||wasError;
+      done();if(changed&&document.querySelector(".vv-app-layout"))syncRolloutUI();
+    },err=>{clearTimeout(timer);error(err);});
+  }catch(err){clearTimeout(timer);error(err);}
+  return appToolsPromise;
+}
+function mergeToolConfig(key,data){const i=state.appTools.findIndex(t=>(t.key||t.id)===key);const value={...getToolConfig(key),id:key,key,...data};if(i>=0)state.appTools[i]=value;else state.appTools.push(value);}
+async function toggleToolRollout(key){
+  if(!hasFullDevAccess(state.session))throw Error("Only a system administrator can change rollout visibility.");
+  if(!appToolsReady)throw Error("Tool visibility is unavailable. Retry or refresh first.");
+  if(toolRolloutPending.has(key))return;
+  const tool=getAvailableTools(state.session).find(t=>t.id===key)||PERMISSION_TOOLS.find(t=>t.key===key);
+  if(!tool)throw Error("Unknown tool.");
+  const uid=state.session.uid,active=!isToolActive(key);toolRolloutPending.add(key);
+  try{await setDoc(doc(db,"appTools",key),{key,active,updatedAt:serverTimestamp()},{merge:true});
+    if(state.session?.uid!==uid)return;
+    mergeToolConfig(key,{active});
+    showToast(`${getToolConfig(key).name||tool.title||tool.name||key} ${active?"active for permitted users":"hidden from other users"}.`);
+  }finally{toolRolloutPending.delete(key);if(state.session?.uid===uid){if(state.currentView==="home")renderHome();else if(state.currentView==="systemAdmin"||state.currentView==="admin")renderSystemAdmin();}}
 }
 
 async function loadVillageVoiceDraft() {
@@ -1624,7 +1682,7 @@ async function loginUser(user, credential, stayLoggedIn = false) {
 
 async function logout() {
   villageForms.clearCache();
-  stopNotifications(); musicTool.close(); notesTool.close(); linksTool.close(); huddle.stopWatch(); weatherUnsubscribe?.(); weatherUnsubscribe=null; weatherRecord=null; weatherSelectedSchool=""; adminDataLoadedAt=0; state.curriculumLoadedAt=0;
+  stopNotifications(); stopAppTools(); musicTool.close(); notesTool.close(); linksTool.close(); huddle.stopWatch(); weatherUnsubscribe?.(); weatherUnsubscribe=null; weatherRecord=null; weatherSelectedSchool=""; adminDataLoadedAt=0; state.curriculumLoadedAt=0;
   await signOut(auth).catch(() => {});
   state.session = null;
   state.modal = null;
@@ -1905,6 +1963,8 @@ function hasToolPermission(user, toolKey, permissionKey) {
 }
 
 function getAvailableTools(user) {
+  if(!user)return [];
+  if(!hasFullDevAccess(user)&&!appToolsKnown)return [];
   const tools = [];
   if(user?.accountType!=="family") tools.push({id:"maps",title:"Map Creator",icon:"▦",desc:"Space maps and version history."});
   if(canUseSystemAdmin(user)) tools.push({id:"spaces",title:"Locations & Spaces",icon:"⌂",desc:"Manage classroom and space records."});
@@ -1957,7 +2017,7 @@ function getAvailableTools(user) {
   }
 
   if (hasToolPermission(user, "curriculum", "viewThemes") || hasToolPermission(user, "curriculum", "viewOle") || hasToolPermission(user, "curriculum", "submitFeedback") || hasFullDevAccess(user) || getUserRoleKeys(user).some(r => ["teacher","mentor","leader","owner","admin","systemAdmin"].includes(r))) tools.push({ id: "curriculum", title: "Curriculum", icon: "📚", desc: "Weekly themes, OLE kits, feedback, and printables." });
-  return tools.filter(tool => isToolActive(tool.id));
+  return tools.filter(tool => hasFullDevAccess(user) || isToolActive(tool.id));
 }
 
 function calculateBudgetFormula(formula, enrollment) {
@@ -2292,16 +2352,17 @@ async function deleteAppUser(uid) {
 }
 
 function renderNotificationsPanel() {
+  const visibleNotifications=state.notifications.filter(rolloutNotificationVisible);
   return `<div class="notification-panel card">
     <div class="notification-heading"><strong>Notifications</strong><span>${getUnreadNotificationCount()} unread</span></div>
-    ${state.notifications.length ? state.notifications.map(n => `
+    ${visibleNotifications.length ? visibleNotifications.map(n => `
       <button type="button" class="notification-row ${notificationRead(n) ? "" : "unread"}" data-open-notification="${n.id}">
         <b>${escapeHtml(n.title || "Notification")}</b>
         <span>${escapeHtml(n.body || "")}</span>
         <small>${n.createdAt?.toDate?.()?.toLocaleString?.()||"Recently"}</small>
       </button>
     `).join("") : `<div class="empty">No notifications yet.</div>`}
-    ${state.notifications.length ? `<div class="notification-footer"><button type="button" class="clear-notifications-link" data-clear-notifications>Clear my notifications</button><button type="button" class="secondary small" data-action="notificationSettings">Preferences</button></div>` : ""}
+    ${visibleNotifications.length ? `<div class="notification-footer"><button type="button" class="clear-notifications-link" data-clear-notifications>Clear my notifications</button><button type="button" class="secondary small" data-action="notificationSettings">Preferences</button></div>` : ""}
   </div>`;
 }
 
@@ -2524,12 +2585,12 @@ function renderHome() {
   state.currentView = "home";
   if (state.modal && ["login", "adminPasswordLogin"].includes(state.modal.type)) state.modal = null;
 
-  const allTools = orderToolsForHome(getAvailableTools(state.session).filter(t=>t.id!=="weatherWatch").map(getToolDisplay));
+  const admin=hasFullDevAccess(state.session);
+  const allTools = orderToolsForHome(getAvailableTools(state.session).filter(t=>admin||t.id!=="weatherWatch").map(getToolDisplay));
   const prefs = getToolPrefs();
-  const bookmarked = allTools.filter(t => (prefs.bookmarks || []).includes(t.id));
-  const visibleTools = allTools.filter(t => !(prefs.hidden || []).includes(t.id));
-  const hiddenTools = allTools.filter(t => (prefs.hidden || []).includes(t.id));
   const search = String(state.homeToolSearch || "").trim().toLowerCase();
+  const visibleTools = admin ? allTools.filter(t=>!search||`${t.title} ${t.desc}`.toLowerCase().includes(search)) : allTools.filter(t => !(prefs.hidden || []).includes(t.id));
+  const hiddenTools = admin ? [] : allTools.filter(t => (prefs.hidden || []).includes(t.id));
   const searchedHidden = search ? hiddenTools.filter(t => `${t.title} ${t.desc}`.toLowerCase().includes(search)) : hiddenTools;
 
   $app.innerHTML = pageShell(`
@@ -2541,13 +2602,15 @@ function renderHome() {
 
       ${renderShortcutBar(allTools)}
 
-      <div class="tool-home-actions">
-        <input placeholder="Search hidden tools..." data-home-tool-search value="${state.homeToolSearch || ""}" />
+      <div class="tool-home-actions ${admin?'vv-admin-tool-actions':''}">
+        ${!admin&&!appToolsKnown?`<div class="vv-rollout-legend"><small>${appToolsError?'Tool availability could not be verified.':'Checking tool availability…'} ${appToolsError?'<button type="button" class="secondary small" data-retry-tool-config>Retry</button>':''}</small></div>`:""}
+        ${admin?`<div class="vv-rollout-legend"><strong>Tool visibility</strong><span>${allTools.filter(t=>isToolActive(t.id)).length} active · ${allTools.filter(t=>!isToolActive(t.id)).length} hidden</span><small>Active tools follow existing role permissions. Hidden tools are visible only to system admins.</small>${appToolsError?`<small class="vv-rollout-error">Visibility could not be verified. <button type="button" class="secondary small" data-retry-tool-config>Retry</button></small>`:""}</div>`:""}
+        <input placeholder="${admin?'Search all tools…':'Search hidden tools...'}" aria-label="${admin?'Search all tools':'Search hidden tools'}" data-home-tool-search value="${escapeHtml(state.homeToolSearch || "")}" />
       </div>
       ${hiddenTools.length ? `<details class="card slim-card"><summary><strong>Hidden tools (${hiddenTools.length})</strong></summary><div class="vv-hidden-tool-list">${searchedHidden.map(t => `<div class="vv-hidden-tool-row"><div><strong>${escapeHtml(t.title)}</strong><p class="helper">${escapeHtml(t.desc || "Open this tool from the dashboard.")}</p></div><button class="secondary small" data-restore-tool="${escapeHtml(t.id)}" type="button">Restore</button></div>`).join("") || `<p class="helper">No matching hidden tools.</p>`}</div></details>` : ""}
 
       <div class="tool-grid square-grid" data-tool-drop-zone>
-        ${visibleTools.length ? visibleTools.map(t => renderToolTile(t)).join("") : `<div class="empty grid-empty">No tools are enabled for your role yet. Ask a system admin to enable a tool permission for your role.</div>`}
+        ${visibleTools.length ? visibleTools.map(t => renderToolTile(t)).join("") : `<div class="empty grid-empty">${admin&&search?"No matching tools.":!admin&&!appToolsKnown?"Tools will appear once their availability has been verified.":"No tools are enabled for your role yet. Ask a system admin to enable a tool permission for your role."}</div>`}
       </div>
     </section>
     ${state.modal ? renderModal() : ""}
@@ -4418,34 +4481,34 @@ function renderPermissionsTab() {
 }
 
 function renderToolsTab() {
-  const tools = PERMISSION_TOOLS;
+  const tools = [...PERMISSION_TOOLS,...getAvailableTools(state.session).filter(t=>!PERMISSION_TOOLS.some(p=>p.key===t.id)).map(t=>({key:t.id,name:t.title,permissions:[]}))];
   const selected = tools.find(t => t.key === state.expandedPermissionToolKey) || tools[0];
   if (!state.expandedPermissionToolKey) state.expandedPermissionToolKey = selected.key;
-  const cfg = getToolConfig(selected.key);
+  const cfg = getToolConfig(selected.key), previewImage=toolImageDrafts.get(selected.key)||cfg.imageData||toolLogoAsset(selected.key);
   return `<div class="vv-permissions-page">
-    <div class="vv-permissions-intro"><div><h3>Permissions</h3><p class="helper">Choose a tool on the left to manage visibility, appearance, and role access. Inactive tools are hidden for everyone.</p></div><span class="vv-permissions-count">${tools.filter(t=>isToolActive(t.key)).length} of ${tools.length} active</span></div>
+    <div class="vv-permissions-intro"><div><h3>Permissions</h3><p class="helper">Choose a tool on the left to manage visibility, appearance, and role access. Inactive tools are hidden from other users; system administrators retain access.</p></div><span class="vv-permissions-count">${tools.filter(t=>isToolActive(t.key)).length} of ${tools.length} active</span></div>
     <div class="vv-permissions-split">
       <aside class="vv-permissions-list">
         <div class="vv-permissions-list-heading">TOOLS <span>${tools.length}</span></div>
         ${tools.map(tool => `<div class="vv-permissions-list-row ${selected.key===tool.key?'selected':''}">
           <button type="button" class="vv-permissions-select" data-permission-tool-toggle="${tool.key}"><strong>${escapeHtml(getToolConfig(tool.key).name||tool.name)}</strong><small>${tool.permissions.length} permissions</small></button>
-          <button type="button" class="vv-active-toggle ${isToolActive(tool.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${tool.key}" aria-label="${isToolActive(tool.key)?'Deactivate':'Activate'} ${escapeHtml(tool.name)}" title="${isToolActive(tool.key)?'Deactivate':'Activate'} tool">${isToolActive(tool.key)?'Active':'Off'}</button>
+          <button type="button" class="vv-active-toggle ${isToolActive(tool.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${tool.key}" ${appToolsReady&&!toolRolloutPending.has(tool.key)?'':'disabled'} aria-label="${isToolActive(tool.key)?'Deactivate':'Activate'} ${escapeHtml(tool.name)}" title="${isToolActive(tool.key)?'Deactivate':'Activate'} tool">${isToolActive(tool.key)?'Active':'Off'}</button>
         </div>`).join("")}
       </aside>
       <section class="vv-permissions-detail">
-        <div class="vv-permissions-detail-head"><div><h3>${escapeHtml(cfg.name||selected.name)}</h3><p class="helper">${selected.permissions.length} access controls · ${isToolActive(selected.key)?'Visible to permitted users':'Hidden from all users'}</p></div>
-          <button type="button" class="vv-active-toggle vv-active-toggle-large ${isToolActive(selected.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${selected.key}">${isToolActive(selected.key)?'● Active':'○ Inactive'}</button></div>
+        <div class="vv-permissions-detail-head"><div><h3>${escapeHtml(cfg.name||selected.name)}</h3><p class="helper">${selected.permissions.length} access controls · ${isToolActive(selected.key)?'Visible to permitted users':'Hidden from other users'}</p></div>
+          <button type="button" class="vv-active-toggle vv-active-toggle-large ${isToolActive(selected.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${selected.key}" ${appToolsReady&&!toolRolloutPending.has(selected.key)?'':'disabled'}>${isToolActive(selected.key)?'● Active':'○ Inactive'}</button></div>
         <form class="tool-config-form" data-tool-config-form="${selected.key}">
           <div class="tool-config-grid">
             <label>Tool Name<input name="toolName" value="${escapeHtml(cfg.name||selected.name)}" /></label>
             <label>Description<input name="toolDescription" value="${escapeHtml(cfg.description||"")}" /></label>
             <label>Tool Image<input name="toolImage" type="file" accept="image/*" data-tool-image-input="${selected.key}" /></label>
-            ${cfg.imageData ? `<img class="tool-config-preview" src="${cfg.imageData}" alt="Tool image" />` : `<div class="tool-config-preview empty">No image</div>`}
+            ${previewImage ? `<img class="tool-config-preview" src="${escapeHtml(previewImage)}" alt="Tool image" />` : `<div class="tool-config-preview empty">No image</div>`}
           </div>
           <button type="button" class="small" data-save-tool-config="${selected.key}">Save Tool Settings</button>
         </form>
         <div class="vv-permissions-access-head"><h4>Role & Position Access</h4><p class="helper">Grant individual permissions to roles, optionally limited by position.</p></div>
-        ${renderToolPermissionBody(selected)}
+        ${selected.permissions.length?renderToolPermissionBody(selected):'<p class="helper">This tool uses its existing account and role access rules. The rollout switch does not change those rules.</p>'}
       </section>
     </div>
   </div>`;
@@ -4466,17 +4529,14 @@ function renderToolPermissionBody(tool) {
 }
 
 async function saveToolConfig(toolKey) {
+  if(!hasFullDevAccess(state.session))throw Error("Only a system administrator can change tool settings.");
+  if(!appToolsReady)throw Error("Tool settings are unavailable. Refresh first.");
   const form = $app.querySelector(`[data-tool-config-form="${toolKey}"]`);
   const existing = getToolConfig(toolKey);
-  await setDoc(doc(db, "appTools", toolKey), {
-    key: toolKey,
-    name: form?.toolName?.value?.trim() || PERMISSION_TOOLS.find(t=>t.key===toolKey)?.name || toolKey,
-    description: form?.toolDescription?.value?.trim() || "",
-    imageData: existing.imageData || "",
-    active: existing.active !== false,
-    updatedAt: serverTimestamp()
-  }, { merge: true });
-  await loadAppTools();
+  const data={key:toolKey,name:form?.toolName?.value?.trim()||PERMISSION_TOOLS.find(t=>t.key===toolKey)?.name||getAvailableTools(state.session).find(t=>t.id===toolKey)?.title||toolKey,description:form?.toolDescription?.value?.trim()||"",imageData:toolImageDrafts.get(toolKey)||existing.imageData||""};
+  // Do not write active: a concurrent rollout change must not be undone.
+  await setDoc(doc(db,"appTools",toolKey),{...data,updatedAt:serverTimestamp()},{merge:true});
+  mergeToolConfig(toolKey,data);toolImageDrafts.delete(toolKey);
   showToast("Tool settings saved.");
 }
 
@@ -9817,6 +9877,7 @@ function watchWeatherDocument() {
   },err=>{weatherError='Could not load weather: '+err.message;updateWeatherHeader();if(state.currentView==='weatherWatch')renderWeatherWatch();});
 }
 function renderWeatherHeader(){
+  if(!canOpenTool(state.session,"weatherWatch"))return "";
   if(!weatherUnsubscribe && state.session && weatherSchoolId())queueMicrotask(()=>{if(!weatherUnsubscribe&&state.session)watchWeatherDocument();});
   const r=weatherRecord||{}, rd=r.readings||{}, code=['green','yellow','red'].includes(r.code)?r.code:'unset';
   const updated=r.refreshedAt?.toDate?.() || (r.refreshedAt?new Date(r.refreshedAt):null);
@@ -10305,10 +10366,7 @@ $app.addEventListener("change", async (e) => {
     if (file && toolKey) {
       try {
         const compressedImage = await resizeToolImage(file);
-        const cfg = getToolConfig(toolKey);
-        const i = state.appTools.findIndex(t => t.key === toolKey);
-        const next = { ...cfg, key: toolKey, imageData: compressedImage };
-        if (i >= 0) state.appTools[i] = next; else state.appTools.push(next);
+        toolImageDrafts.set(toolKey, compressedImage);
         showToast("Image ready. Click Save Tool Settings to publish it.");
         renderSystemAdmin();
       } catch (err) {
@@ -10740,9 +10798,11 @@ $app.addEventListener("click", async (e) => {
   }
   if (e.target.closest("[data-toggle-theme]")) { await withAppLoading("Switching theme...", async () => { toggleThemePreference(); renderCurrentView(); }); return; }
   if (e.target.closest("[data-toggle-notifications]")) { state.notificationsOpen = !state.notificationsOpen; renderCurrentView(); return; }
-  if (e.target.closest("[data-clear-notifications]")) { await withAppLoading("Clearing notifications...", async () => { await Promise.all(state.notifications.map(n => updateDoc(doc(db, "notifications", n.id), { clearedBy: arrayUnion(state.session.uid), readBy: arrayUnion(state.session.uid) }))); state.notificationsOpen = false; await loadNotifications(); renderCurrentView(); }); return; }
+  if (e.target.closest("[data-clear-notifications]")) { await withAppLoading("Clearing notifications...", async () => { await Promise.all(state.notifications.filter(rolloutNotificationVisible).map(n => updateDoc(doc(db, "notifications", n.id), { clearedBy: arrayUnion(state.session.uid), readBy: arrayUnion(state.session.uid) }))); state.notificationsOpen = false; await loadNotifications(); renderCurrentView(); }); return; }
   const openNotificationId = e.target.closest("[data-open-notification]")?.dataset.openNotification;
   if (openNotificationId) {
+    const target=state.notifications.find(n=>n.id===openNotificationId);
+    if(!rolloutNotificationVisible(target)){showToast("This tool is currently hidden.");return;}
     await updateDoc(doc(db, "notifications", openNotificationId), { readBy: arrayUnion(state.session.uid) });
     const n = state.notifications.find(x => x.id === openNotificationId);
     state.notificationsOpen = false;
@@ -10760,19 +10820,18 @@ $app.addEventListener("click", async (e) => {
   const campusOpenMode = e.target.closest("[data-campus-open-mode]")?.dataset.campusOpenMode;
   if (campusOpenMode) { setCampusCaresOpenPreference(campusOpenMode); renderHome(); showToast("Campus Cares opening preference saved."); return; }
   if (bookmarkToolId) { await withAppLoading("Updating bookmarks...", async () => { const prefs=getToolPrefs(); prefs.bookmarks = prefs.bookmarks || []; prefs.bookmarks = prefs.bookmarks.includes(bookmarkToolId) ? prefs.bookmarks.filter(id=>id!==bookmarkToolId) : [...prefs.bookmarks, bookmarkToolId]; saveToolPrefs(prefs); renderHome(); }); return; }
+  if (hideToolId && hasFullDevAccess(state.session)) return;
   if (hideToolId) { await withAppLoading("Hiding tool...", async () => { const prefs=getToolPrefs(); prefs.hidden = Array.from(new Set([...(prefs.hidden || []), hideToolId])); prefs.bookmarks=(prefs.bookmarks||[]).filter(id=>id!==hideToolId); saveToolPrefs(prefs); renderHome(); }); return; }
   if (restoreToolId) { await withAppLoading("Restoring tool...", async () => { const prefs=getToolPrefs(); prefs.hidden=(prefs.hidden||[]).filter(id=>id!==restoreToolId); saveToolPrefs(prefs); renderHome(); }); return; }
 
+  if(e.target.closest("[data-retry-tool-config]")) { await loadAppTools({retry:true});if(state.currentView==="home")renderHome();return; }
   const toggleToolActive = e.target.closest("[data-toggle-tool-active]")?.dataset.toggleToolActive;
   if (toggleToolActive) {
-    if (!isSystemAdmin(state.session) || devPreviewActive()) { showToast("Only a system administrator can change rollout visibility."); return; }
-    await withAppLoading("Updating tool visibility...", async () => {
-      const active = !isToolActive(toggleToolActive);
-      await setDoc(doc(db, "appTools", toggleToolActive), { key: toggleToolActive, active, updatedAt: serverTimestamp() }, { merge: true });
-      await loadAppTools();
-      renderSystemAdmin();
-      showToast(`${PERMISSION_TOOLS.find(t=>t.key===toggleToolActive)?.name||toggleToolActive} ${active?'activated':'deactivated'}.`);
-    });
+    const button=e.target.closest("[data-toggle-tool-active]");
+    if(!hasFullDevAccess(state.session)){showToast("Only a system administrator can change rollout visibility.");return;}
+    button.disabled=true;
+    try{await toggleToolRollout(toggleToolActive);}catch(err){console.warn("Tool rollout update failed",err);showToast("Could not change visibility: "+(err.message||err));}
+    finally{button.disabled=false;}
     return;
   }
   if (permissionToolToggle) {

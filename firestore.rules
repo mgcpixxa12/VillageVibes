@@ -193,8 +193,17 @@ service cloud.firestore {
           (mapVersionManager() || resource.data.get('createdBy',resource.data.savedBy) == request.auth.uid);
       }
     }
+    // Rollout settings are shared by signed-in users but only a system admin
+    // may publish tool artwork, visibility, names or descriptions.
+    match /appTools/{toolId} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && (huddleSystemAdmin() || hasRole('System Admin') || hasRole('SystemAdmin') || hasRole('Dev'))
+        && request.resource.data.key == toolId
+        && (!('active' in request.resource.data) || request.resource.data.active is bool);
+      allow delete: if false;
+    }
     match /{top}/{document=**} {
-      allow read, write: if signedIn() && !(top in ['huddles','huddleSidebars','villagePublicForms','villagePublicResponses','campusEnrollments','staffLinks','staffNotes','publicNotes','musicUsers','locationSpaces']);
+      allow read, write: if signedIn() && !(top in ['huddles','huddleSidebars','villagePublicForms','villagePublicResponses','campusEnrollments','staffLinks','staffNotes','publicNotes','musicUsers','locationSpaces','appTools']);
     }
   }
 }

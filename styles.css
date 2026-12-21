@@ -6701,3 +6701,24 @@ html:has(.vv-map-workspace),body:has(.vv-map-workspace){height:100%;overflow:hid
 .vm-room-actions{max-width:360px}.vm-version{flex-wrap:wrap}.vm-version>div{min-width:110px}.vm-version .vm-danger,.vm-dialog-actions .vm-danger{color:#9c302a!important;border-color:#deb8b4!important;background:#fff4f3!important}.vm-version .vm-danger:hover,.vm-dialog-actions .vm-danger:hover{background:#f9dfdc!important}.vm-dash-filters [data-sp-new-map]{background:#387958;color:#fff;border-color:#387958;align-self:end}.vm-save{flex:1 1 330px}.vm-context select optgroup{font-weight:700}.vm-context select option{font-weight:400}
 @media(max-width:1050px){.vm-save{flex:1 1 300px}.vm-room-actions{max-width:260px}}
 @media(max-width:760px){.vm-dash-filters{grid-template-columns:1fr 1fr}.vm-dash-filters [data-sp-new-map]{grid-column:1/-1}.vm-room-actions{max-width:none}.vm-save{flex:1 1 100%;flex-wrap:wrap}.vm-save label{min-width:110px}.vm-version>div{flex:1 1 100%}.vm-dash-batch [data-dash-count]{flex:1 1 50px}}
+
+/* v324: rollout controls stay visible independently of the hover toolbar. */
+.vv-content .vv-admin-tool-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.vv-rollout-legend{display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;min-width:0;color:var(--vv-ink,var(--text,#244634));font-size:12px}
+.vv-rollout-legend strong{font-size:13px;color:inherit}.vv-rollout-legend>span{font-weight:600;color:var(--vv-ink,var(--text,#244634))}
+.vv-rollout-legend>small{font-size:11px;color:var(--vv-muted,var(--muted,#667b6b));line-height:1.35}
+.vv-rollout-legend .vv-rollout-error{color:#a95d20;font-weight:600}
+.vv-admin-tool-actions input{flex:1 1 200px;max-width:320px}
+.home-tool-wrap.vv-admin-tool .square-tool-tile{padding-top:36px!important}
+.vv-content .home-tool-wrap .vv-home-rollout{position:absolute;z-index:2;top:7px;left:7px;display:inline-flex!important;align-items:center;justify-content:center;gap:4px;width:auto!important;min-width:0!important;height:23px!important;min-height:23px!important;padding:3px 8px!important;border-radius:999px!important;font-size:10px!important;font-weight:700;white-space:nowrap;line-height:1.05!important;box-shadow:none!important;cursor:pointer;transition:background .15s,border-color .15s}
+.vv-content .home-tool-wrap .vv-home-rollout.is-active{background:#e6f4e8!important;color:#235c39!important;border:1px solid #bbdac3!important}
+.vv-content .home-tool-wrap .vv-home-rollout.is-hidden{background:#f5eadd!important;color:#95561d!important;border:1px solid #e6cba9!important}
+.vv-home-rollout .vv-rollout-dot{width:7px;height:7px;border-radius:999px;background:currentColor;flex-shrink:0}
+.vv-content .home-tool-wrap .vv-home-rollout:hover:not(:disabled){filter:saturate(1.4);box-shadow:0 0 0 2px #3c805a22!important}
+.vv-content .home-tool-wrap .vv-home-rollout:disabled{opacity:.72;cursor:wait}
+.vv-content .vv-tool-rollout-hidden .square-tool-tile{border-color:#dfc9ab!important;background:color-mix(in srgb,var(--vv-surface,#fff) 94%,#d7b68c 6%)!important}
+.vv-admin-tool .tool-tile-controls{z-index:3}
+:root[data-theme="dark"] .vv-content .home-tool-wrap .vv-home-rollout.is-active{background:#264732!important;border-color:#477455!important;color:#b5e8bf!important}
+:root[data-theme="dark"] .vv-content .home-tool-wrap .vv-home-rollout.is-hidden{background:#4c3827!important;border-color:#7f6040!important;color:#f5d6b0!important}
+:root[data-theme="dark"] .vv-content .vv-tool-rollout-hidden .square-tool-tile{border-color:#7b6245!important}
+@media(max-width:600px){.vv-content .vv-admin-tool-actions{gap:6px}.vv-admin-tool-actions input{flex-basis:100%;max-width:none}.vv-rollout-legend>small{flex-basis:100%}.vv-content .home-tool-wrap .vv-home-rollout{top:6px;left:6px;padding:3px 6px!important;font-size:9px!important;height:22px!important;min-height:22px!important}.home-tool-wrap.vv-admin-tool .square-tool-tile{padding-top:33px!important}.vv-admin-tool .tool-tile-controls{gap:2px!important;top:5px!important;right:5px!important}.vv-admin-tool .tool-tile-controls .mini-icon-button{min-width:23px!important;width:23px!important;height:23px!important;min-height:23px!important}}
