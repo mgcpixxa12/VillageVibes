@@ -168,7 +168,8 @@ service cloud.firestore {
     function spaceMember(schoolId) {
       return signedIn() && myUser().get('accountType','team') != 'family' && (hasRole('systemAdmin') || hasRole('systemadmin') || hasRole('dev') || schoolId in myUser().get('schoolIds',[]) || myUser().get('schoolId','') == schoolId);
     }
-    function spaceAdmin() { return hasRole('systemAdmin') || hasRole('systemadmin') || hasRole('dev'); }
+    function spaceAdmin() { return huddleSystemAdmin(); }
+    function mapVersionManager() { return spaceAdmin() || isLeaderOrHigher() || hasRole('lead'); }
     match /locationSpaces/{schoolId}/spaces/{spaceId} {
       allow read: if spaceMember(schoolId);
       allow create: if spaceMember(schoolId) && spaceAdmin();
@@ -176,8 +177,20 @@ service cloud.firestore {
       allow delete: if false;
       match /maps/{mapId} {
         allow read: if spaceMember(schoolId);
-        allow create: if spaceMember(schoolId) && request.resource.data.savedBy == request.auth.uid && request.resource.data.savedAt == request.time && request.resource.data.map is map && get(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.active == true && request.resource.data.version == getAfter(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.mapVersion && request.resource.data.version == get(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.get('mapVersion',0)+1;
-        allow update, delete: if false;
+        allow create: if spaceMember(schoolId) && request.resource.data.savedBy == request.auth.uid && request.resource.data.get('createdBy',request.auth.uid) == request.auth.uid && request.resource.data.get('revision',0) == 0 && request.resource.data.savedAt == request.time && request.resource.data.map is map && get(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.active == true && request.resource.data.version == getAfter(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.mapVersion && request.resource.data.version == get(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.get('mapVersion',0)+1;
+        allow update: if spaceMember(schoolId) &&
+          (mapVersionManager() || resource.data.get('createdBy',resource.data.savedBy) == request.auth.uid) &&
+          get(/databases/$(database)/documents/locationSpaces/$(schoolId)/spaces/$(spaceId)).data.active == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['description','map','savedAt','savedBy','createdBy','revision']) &&
+          request.resource.data.version == resource.data.version &&
+          request.resource.data.createdBy == resource.data.get('createdBy',resource.data.savedBy) &&
+          request.resource.data.revision == resource.data.get('revision',0)+1 &&
+          request.resource.data.savedBy == request.auth.uid &&
+          request.resource.data.savedAt == request.time &&
+          request.resource.data.map is map &&
+          request.resource.data.description is string && request.resource.data.description.size() <= 150;
+        allow delete: if spaceMember(schoolId) &&
+          (mapVersionManager() || resource.data.get('createdBy',resource.data.savedBy) == request.auth.uid);
       }
     }
     match /{top}/{document=**} {

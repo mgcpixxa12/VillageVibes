@@ -1,15 +1,15 @@
-import {locationTree} from "./location-tree.js?v=322";
-import {createSpaces} from "./spaces-tool.js?v=322";
-import {createMusic} from "./music-tool.js?v=322";
-import {createNotes} from "./notes-tool.js?v=322";
-import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=322";
-import {createLinksTool} from "./links-tool.js?v=322";
-import {createEvents} from "./events-tool.js?v=322";
-import {createVillageForms} from "./village-forms.js?v=322";
-import {createHuddle} from "./huddle.js?v=322";
-import {createWorkspace} from "./onboarding-workspace.js?v=322";
-import {CONTENT} from "./onboarding-content.js?v=322";
-import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=322";
+import {locationTree} from "./location-tree.js?v=323";
+import {createSpaces} from "./spaces-tool.js?v=323";
+import {createMusic} from "./music-tool.js?v=323";
+import {createNotes} from "./notes-tool.js?v=323";
+import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=323";
+import {createLinksTool} from "./links-tool.js?v=323";
+import {createEvents} from "./events-tool.js?v=323";
+import {createVillageForms} from "./village-forms.js?v=323";
+import {createHuddle} from "./huddle.js?v=323";
+import {createWorkspace} from "./onboarding-workspace.js?v=323";
+import {CONTENT} from "./onboarding-content.js?v=323";
+import { OVA_SCHEDULE } from "./onboarding-schedule.js?v=323";
 import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
@@ -39,7 +39,7 @@ import {
   where,
   orderBy, limit,
   serverTimestamp, arrayUnion, runTransaction
-} from "./firebase-monitor.js?v=322";
+} from "./firebase-monitor.js?v=323";
 
 // Diagnostic counts only: successful explicit SDK reads, not billable usage.
 const vvReadStats = new Map();
@@ -51,7 +51,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v322-map-dashboard";
+const VV_APP_VERSION = "v323-map-versions-pdf";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -1906,7 +1906,7 @@ function hasToolPermission(user, toolKey, permissionKey) {
 
 function getAvailableTools(user) {
   const tools = [];
-  if(user?.accountType!=="family") tools.push({id:"maps",title:"Map Creator",icon:"▦",desc:"Classroom maps and version history."});
+  if(user?.accountType!=="family") tools.push({id:"maps",title:"Map Creator",icon:"▦",desc:"Space maps and version history."});
   if(canUseSystemAdmin(user)) tools.push({id:"spaces",title:"Locations & Spaces",icon:"⌂",desc:"Manage classroom and space records."});
   if(user?.accountType!=="family") tools.push({id:"music",title:"Music",icon:"♫",desc:"Upload audio, build playlists and listen."});
   if(user?.accountType!=="family") tools.push({id:"notes",title:"Notes",icon:"📓",desc:"Create notes, dynamic logs and shareable reports."});
@@ -9904,7 +9904,7 @@ async function refreshWeatherNow(){
   finally{weatherBusy=false;updateWeatherHeader();if(state.currentView==='weatherWatch')renderWeatherWatch();}
 }
 
-const spacesTool=createSpaces({app:$app,db,collection,doc,getDocs,setDoc,updateDoc,runTransaction,serverTimestamp,query,orderBy,limit,exit:()=>renderHome(),esc:escapeHtml,schools:()=>state.schools,ids:()=>allowedSchoolIds(),session:()=>state.session,admin:()=>canUseSystemAdmin(state.session),view:()=>state.currentView,shell:pageShell,toast:showToast});
+const spacesTool=createSpaces({app:$app,db,collection,doc,getDocs,setDoc,updateDoc,runTransaction,serverTimestamp,query,orderBy,limit,exit:()=>renderHome(),esc:escapeHtml,schools:()=>state.schools,ids:()=>allowedSchoolIds(),session:()=>state.session,admin:()=>canUseSystemAdmin(state.session),manageVersions:()=>canUseLeadership(state.session)||hasViewedRole(state.session,["doso"]),view:()=>state.currentView,shell:pageShell,toast:showToast});
 const musicTool=createMusic({app,db,session:()=>state.session,pageShell,toast:showToast,isOpen:()=>state.currentView==="music" && !!state.session});
 const notesTool=createNotes({db,session:()=>state.session,pageShell,toast:showToast});
 const linksTool=createLinksTool({
