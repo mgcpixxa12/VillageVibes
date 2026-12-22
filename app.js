@@ -1,3 +1,4 @@
+import {pilotPassword, moneyStage, moneyPermission, moneyQueueSpecs, validateMoneyItems} from "./leader-pilot.js?v=326";
 import {TOOL_CATALOG,TOOL_BY_ID,EXTRA_TOOL_DEFAULTS,missingToolDefaults} from "./tool-catalog.js?v=325";
 import {locationTree} from "./location-tree.js?v=323";
 import {createSpaces} from "./spaces-tool.js?v=325";
@@ -18,6 +19,7 @@ import {
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
+  EmailAuthProvider, reauthenticateWithCredential,
   deleteUser,
   onAuthStateChanged,
   setPersistence,
@@ -52,7 +54,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v325-configurable-tools";
+const VV_APP_VERSION = "v326-leader-pilot-candidate";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -273,13 +275,15 @@ async function restorePersistedSessionIfAvailable() {
   await applyLoginPersistence(getStayLoggedInPreference());
   const firebaseUser = await waitForFirebaseAuthReady();
   if (!firebaseUser?.uid) return false;
+  await readPilotMode();
   const profile = await readUser(firebaseUser.uid);
-  if (!profile || profile.active === false) {
+  if (!profile || profile.active === false || (leaderPilotEnabled&&!profile.pilotEnabled&&!isSystemAdmin(profile))) {
     await signOut(auth).catch(() => {});
     return false;
   }
   state.session = profile;
   rememberPickedUser(profile);
+  if(profile.pilotEnabled&&!profile.passwordSet){state.modal={type:"forcePasswordSetup"};return true;}
   await refreshSessionData();
   return true;
 }
@@ -848,7 +852,14 @@ function getUserUsedName(user) {
   return (user?.usedName || user?.displayName || `${user?.firstName || ""} ${user?.lastName || ""}`).trim();
 }
 
+let moneyToastTimer;
 function showToast(message) {
+  if(["moneyRequests","pilotPassword"].includes(state.currentView)){
+    const text=document.querySelector(".toast")||document.createElement("div");
+    text.className="toast";text.setAttribute("role","status");text.textContent=String(message);
+    if(!text.isConnected)document.body.append(text);
+    clearTimeout(moneyToastTimer);moneyToastTimer=setTimeout(()=>text.remove(),6000);return;
+  }
   state.toast = message;
   renderCurrentView();
   setTimeout(() => {
@@ -888,7 +899,19 @@ async function loadRoster() {
     .sort(byName);
 }
 
+let leaderPilotEnabled = false;
+async function readPilotMode() {
+  try { const snap=await getDoc(doc(db,"pilotSettings","config")); leaderPilotEnabled=snap.exists()&&snap.data().enabled===true; }
+  catch(err) { /* Testing rules may not allow public config reads. Keep last known state. */ }
+  return leaderPilotEnabled;
+}
+function restrictedPilot(user=state.session) { return !!user && (leaderPilotEnabled||user.pilotEnabled===true) && !isSystemAdmin(user); }
+function pilotMemberRecord(u) {
+  return { firstName:u.firstName||"",lastName:u.lastName||"",usedName:u.usedName||"", role:u.role||"",roles:[u.role||""],roleId:u.roleId||"", teamPosition:u.teamPosition||"",schoolIds:u.schoolIds||[], active:u.active!==false,pilotEnabled:true,notificationSettings:u.notificationSettings||{} };
+}
 async function refreshLandingData() {
+  await readPilotMode();
+  if(leaderPilotEnabled){state.portalChoice="team";state.roster=[];await loadAppSettings();return;}
   await loadSchools();
   await loadAppSettings();
   await loadRoster();
@@ -896,11 +919,11 @@ async function refreshLandingData() {
 
 
 async function loadAllUsers() {
-  const snap = await getDocs(collection(db, "users"));
+  const snap = await getDocs(collection(db, restrictedPilot()?"pilotMembers":"users"));
   state.users = snap.docs
     .map(d => ({ uid: d.id, ...d.data() }))
     .filter(u => u.active !== false)
-    .filter(u => userSchoolMatchesScope(u.schoolIds || (u.schoolId ? [u.schoolId] : []), state.session))
+    .filter(u => restrictedPilot() || userSchoolMatchesScope(u.schoolIds || (u.schoolId ? [u.schoolId] : []), state.session))
     .sort(byName);
 }
 
@@ -932,6 +955,12 @@ async function refreshAdminData({ maxAgeMs = 0 } = {}) {
 // Switching panels within a short period should not re-download everything.
 async function refreshSessionData() {
   adminDataLoadedAt=0;
+  if(state.session?.pilotEnabled && !state.session.passwordSet)return;
+  if(restrictedPilot()){
+    await Promise.all([loadSchools(),loadPositions(),loadRoles(),loadAppSettings(),loadAppTools()]);
+    await Promise.all([loadAllUsers(),watchNotifications()]);
+    state.roster=[];return;
+  }
   await Promise.all([loadSchools(),loadAllUsers(),loadPositions(),loadRoles(),loadImportantDates(),loadWeeklyThemes(),loadCertificates(),loadAppSettings(),loadAppTools(),watchNotifications()]);
   await initializeMissingToolSettings();
   state.roster=state.users.filter(u=>getUserSchoolIds(u).includes(state.selectedSchoolId));
@@ -1012,14 +1041,18 @@ async function loadMoneyRequestTypes() {
 }
 
 async function loadMoneyRequests() {
-  const snap = await getDocs(collection(db, "moneyRequests"));
-  state.moneyRequests = snap.docs
-    .map(d => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => {
-      const at = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-      const bt = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
-      return bt - at;
-    });
+  const ref=collection(db,"moneyRequests");
+  const user=state.session;
+  if(!user){state.moneyRequests=[];return;}
+  let snaps;
+  if(hasFullDevAccess(user))snaps=[await getDocs(ref)];
+  else {
+    const ids=allowedSchoolIds(user);
+    const allowed=key=>hasToolPermission(user,"moneyRequests",key);
+    const queries=moneyQueueSpecs(user.uid,ids,allowed).map(spec=>query(ref,...spec.map(([field,op,val])=>where(field,op,val))));
+    snaps=await Promise.all(queries.map(q=>getDocs(q)));
+  }
+  state.moneyRequests=[...new Map(snaps.flatMap(snap=>snap.docs.map(d=>[d.id,{id:d.id,...d.data()}]))).values()].sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));
 }
 
 async function loadCampusCaresAdmin() {
@@ -1063,7 +1096,7 @@ function campusShortStamp(value) { try { const d=value?.toDate?value.toDate():ne
 function campusDiscussionInUserScope(d, user = state.session) { return userSchoolMatchesScope(d.schoolIds || (d.schoolId ? [d.schoolId] : []), user) && recordMatchesActiveSchool(d); }
 function activeCampusDiscussions() { return state.campusCareDiscussions.filter(d=>d.active!==false && !d.removedAt && !d.completedAt && campusDiscussionInUserScope(d)); }
 function campusNoteList(list=[]) { return [...list].sort((a,b)=>new Date(a.at||0)-new Date(b.at||0)); }
-function notificationSettingEnabled(user, key) { const settings=user?.notificationSettings||{}; return settings[key] !== false; }
+function notificationSettingEnabled(user, key) { const settings=user?.notificationSettings||{}; return settings.inApp!==false && settings[key]!==false; }
 function notificationAllowedForUser(user, key) { return ["villageForms","huddle"].includes(key) ? user?.accountType !== "family" : hasToolPermission(user, "notifications", key) || hasFullDevAccess(user); }
 function usersAllowedForNotification(key, schoolIds=[]) { return state.users.filter(u => u.active !== false && notificationAllowedForUser(u, key) && notificationSettingEnabled(u, key) && userSchoolMatchesScope(schoolIds, u)); }
 async function notifyParticipants(toolKey, recipients, title, body, schoolIds=[],targetTab=""){
@@ -1566,62 +1599,104 @@ function userMatchesNotification(n) {
   return (n.toRoles || []).some(r => roleKeys.includes(normalizeRoleKey(r))) || (position && (n.toPositions || []).includes(position));
 }
 
-let notificationUnsubscribe=null, notificationSubscriberUid=null, notificationReady=null, notificationRows=[];
-function stopNotifications(){ notificationUnsubscribe?.(); notificationUnsubscribe=null; notificationSubscriberUid=null; notificationReady=null; notificationRows=[]; state.notifications=[]; }
+let notificationUnsubscribe=null,notificationSubscriberUid=null,notificationReady=null,notificationRows=[],notificationProblem=false;
+function stopNotifications(){notificationUnsubscribe?.();notificationUnsubscribe=null;notificationSubscriberUid=null;notificationReady=null;notificationRows=[];notificationProblem=false;state.notifications=[];}
+function syncNotificationRows(){
+  const uid=state.session?.uid;
+  state.notifications=notificationRows.filter(n=>!n.cleared&&!n.clearedBy?.includes(uid)&&notificationSettingEnabled(state.session,n.toolKey||n.tool)&&notificationAllowedForUser(state.session,n.toolKey||n.tool));
+  const badge=document.querySelector(".notification-button");
+  if(badge){const count=getUnreadNotificationCount();badge.innerHTML=`🔔${count?`<span>${count}</span>`:""}`;badge.setAttribute("aria-label",count?`Notifications, ${count} unread`:"Notifications");}
+  if(state.notificationsOpen){const panel=document.querySelector(".notification-panel");if(panel){const tmp=document.createElement("div");tmp.innerHTML=renderNotificationsPanel();panel.replaceWith(tmp.firstElementChild);}}
+}
 function watchNotifications(){
-  const currentUid=state.session?.uid;
-  if(notificationSubscriberUid===currentUid && notificationUnsubscribe){
-    state.notifications=notificationRows.filter(n=>n.cleared!==true&&!n.clearedBy?.includes(currentUid)).filter(userMatchesNotification).sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0)).slice(0,40);
-    return notificationReady;
-  }
-  notificationUnsubscribe?.();notificationUnsubscribe=null;notificationSubscriberUid=currentUid||null;
-  if(!currentUid)return Promise.resolve();
-  let ready; notificationReady=new Promise(resolve=>{ready=resolve;});
-  setTimeout(ready, 5000);
-  notificationUnsubscribe=onSnapshot(collection(db,"notifications"),snapshot=>{
-    ready();
-    if(state.session?.uid!==currentUid)return;
-    notificationRows=snapshot.docs.map(d=>({id:d.id,...d.data()}));
-    state.notifications=notificationRows
-      .filter(n=>n.cleared!==true&&!n.clearedBy?.includes(currentUid))
-      .filter(userMatchesNotification)
-      .sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0)).slice(0,40);
-    const badge=document.querySelector(".notification-button");
-    if(badge){const count=getUnreadNotificationCount();badge.innerHTML=`🔔${count?`<span>${count}</span>`:""}`;badge.setAttribute("aria-label",count?`Notifications, ${count} unread`:"Notifications");}
-    if(state.notificationsOpen){const panel=document.querySelector(".notification-panel");if(panel){const tmp=document.createElement("div");tmp.innerHTML=renderNotificationsPanel();panel.replaceWith(tmp.firstElementChild);}}
-  },err=>{ready(); console.warn("Notification updates unavailable:",err); if(notificationSubscriberUid===currentUid){notificationUnsubscribe=null;notificationSubscriberUid=null;} });
+  const uid=state.session?.uid;
+  if(!uid||state.session.pilotEnabled&&!state.session.passwordSet)return Promise.resolve();
+  if(notificationSubscriberUid===uid&&notificationUnsubscribe){syncNotificationRows();return notificationReady;}
+  stopNotifications();notificationSubscriberUid=uid;
+  let ready;notificationReady=new Promise(resolve=>{ready=resolve;});
+  const timer=setTimeout(ready,5000);
+  notificationUnsubscribe=onSnapshot(query(collection(db,"pilotInbox",uid,"items"),where("cleared","==",false),orderBy("createdAt","desc"),limit(40)),snap=>{
+    clearTimeout(timer);ready();
+    if(state.session?.uid!==uid)return;
+    notificationProblem=false;
+    notificationRows=snap.docs.map(d=>({id:d.id,...d.data()}));syncNotificationRows();
+  },err=>{clearTimeout(timer);ready();console.warn("Notification inbox unavailable",err);notificationUnsubscribe=null;notificationSubscriberUid=null;notificationProblem=true;syncNotificationRows();});
   return notificationReady;
 }
-async function loadNotifications() {
-  if(!notificationUnsubscribe || notificationSubscriberUid!==state.session?.uid) { await watchNotifications(); return; }
-  try {
-    const snap = await getDocs(collection(db, "notifications"));
-    notificationRows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    state.notifications = notificationRows.filter(n => n.cleared !== true && !n.clearedBy?.includes(state.session?.uid)).filter(userMatchesNotification).sort((a,b)=>{
-      const at = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-      const bt = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
-      return bt-at;
-    }).slice(0, 30);
-  } catch (err) { console.warn("Could not refresh notifications:",err); }
-  watchNotifications();
+async function loadNotifications(){await watchNotifications();}
+function inboxRef(uid,id){return doc(db,"pilotInbox",uid,"items",id);}
+async function setNotificationRead(n,clear=false){
+  if(!n)return;
+  const uid=state.session.uid;
+  await updateDoc(inboxRef(uid,n.id),{readBy:arrayUnion(uid),...(clear?{clearedBy:arrayUnion(uid),cleared:true}:{})});
+  notificationRows=notificationRows.map(x=>x.id===n.id?{...x,readBy:[uid],...(clear?{clearedBy:[uid],cleared:true}:{})}:x);syncNotificationRows();
 }
-
-async function createNotification(payload) {
-  await setDoc(doc(collection(db, "notifications")), {
-    read: false,
-    readBy: [],
-    clearedBy: [],
-    createdAt: serverTimestamp(),
-    ...payload
-  });
+async function createNotification(payload){
+  const key=payload.toolKey||payload.tool||"";
+  const recipients=state.users.filter(u=>u.uid!==state.session?.uid&&u.active!==false&&notificationAllowedForUser(u,key)&&notificationSettingEnabled(u,key)&&
+    ((payload.toUids||[]).includes(u.uid)||((payload.schoolIds||[]).some(s=>getUserSchoolIds(u).includes(s))&&((payload.toRoles||[]).some(r=>getUserRoleKeys(u).includes(normalizeRoleKey(r)))||(payload.toPositions||[]).includes(u.teamPosition)))));
+  await Promise.all([...new Map(recipients.map(u=>[u.uid,u])).values()].map(u=>setDoc(doc(collection(db,"pilotInbox",u.uid,"items")),{...payload,recipientUid:u.uid,senderUid:state.session.uid,cleared:false,createdAt:serverTimestamp()})));
+}
+function moneyRecipientEligible(u,req,event){
+  if(!u||u.active===false||u.uid===state.session?.uid||((leaderPilotEnabled||state.session?.pilotEnabled)&&!u.pilotEnabled))return false;
+  if(!notificationSettingEnabled(u,"moneyRequests")||!notificationAllowedForUser(u,"moneyRequests"))return false;
+  if(!isSystemAdmin(u)&&(!isToolActive("moneyRequests")||!hasConfiguredToolAccess(u,"moneyRequests")))return false;
+  if(["denied","receipt","ownerApproved"].includes(event)&&u.uid===req.submittedByUid&&hasToolPermission(u,"moneyRequests","submit"))return true;
+  const permission=({submitted:"approvePending",resubmitted:"approvePending",dosoApproved:"processApproved",ownerApproved:"addReceipts"})[event];
+  return !!permission&&userSchoolMatchesScope([req.requestSchoolId],u)&&hasToolPermission(u,"moneyRequests",permission);
+}
+async function sendMoneyEvent(req,event,eventId){
+  const titles={submitted:"New money request",resubmitted:"Money request resubmitted",dosoApproved:"PO ready for owner approval",ownerApproved:"Money request approved",denied:"Money request denied",receipt:"Receipt added"};
+  const recipients=[...new Map(state.users.filter(u=>moneyRecipientEligible(u,req,event)).map(u=>[u.uid,u])).values()];
+  const results=await Promise.allSettled(recipients.map(u=>{
+    const targetTab=event==="dosoApproved"?"pendingOwner":event==="submitted"||event==="resubmitted"?"pendingDoso":event==="ownerApproved"&&u.uid!==req.submittedByUid?"receipts":"myRequests";
+    return setDoc(inboxRef(u.uid,eventId),{recipientUid:u.uid,senderUid:state.session.uid,requestId:req.id,eventId,event,toolKey:"moneyRequests",targetTab,title:titles[event],body:"Open Money Requests to review the update.",schoolIds:[req.requestSchoolId],cleared:false,createdAt:serverTimestamp()});
+  }));
+  const failures=results.filter(x=>x.status==="rejected");if(failures.length)console.warn("Some money request alerts failed",failures.map(x=>x.reason));
+  return failures.length;
+}
+async function finishMoneyMutation(message,alertFailures=0){
+  try{await loadMoneyRequests();}catch(err){console.warn("Request committed but refresh failed",err);message+=" Refresh the queue to see the latest data.";}
+  if(alertFailures)message+=` ${alertFailures} alert(s) could not be delivered. The request was saved; notify the approver directly.`;
+  renderMoneyRequestsTool();showToast(message);
 }
 
 async function loadCampusEnrollments() {
-  const snap = await getDocs(collection(db, "campusEnrollments"));
-  state.campusEnrollments = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
+  if(restrictedPilot()){
+    const snaps=await Promise.all(allowedSchoolIds().map(id=>getDoc(doc(db,"campusEnrollments",id))));
+    state.campusEnrollments=Object.fromEntries(snaps.filter(x=>x.exists()).map(d=>[d.id,d.data()]));return;
+  }
+  const snap=await getDocs(collection(db,"campusEnrollments"));
+  state.campusEnrollments=Object.fromEntries(snap.docs.map(d=>[d.id,d.data()]));
 }
 
+function pilotBudgetView(user,revision){
+  const schools=allowedSchoolIds(user),allowedBySchool=Object.fromEntries(schools.map(id=>[id,{}]));
+  const codes=state.budgetCodes.filter(c=>c.active!==false&&canUseBudgetCode(c,user)).flatMap(c=>{
+    const schoolIds=schools.filter(id=>budgetCodeAppliesToSchool(c,id));
+    if(!schoolIds.length)return [];
+    for(const id of schoolIds)allowedBySchool[id][String(c.code||"")]=String(c.category||"");
+    return [{id:c.id,code:c.code||"",category:c.category||"",active:true,allSchools:false,schoolIds,access:{[normalizeRoleKey(user.role)]:["__any__"]},budgetFormula:c.budgetFormula||"",monthlyRollover:!!c.monthlyRollover,startingBalances:Object.fromEntries(Object.entries(c.startingBalances||{}).filter(([id])=>schoolIds.includes(id)))}];
+  });
+  return {revision,roleId:user.roleId,teamPosition:user.teamPosition||"",schoolIds:user.schoolIds||[],codes,allowedBySchool};
+}
+async function invalidatePilotBudgetViews(){
+  if(!leaderPilotEnabled||!hasFullDevAccess(state.session))return;
+  await setDoc(doc(db,"pilotSettings","finance"),{revision:crypto.randomUUID()});
+}
+async function publishPilotBudgetViews(){
+  if(!leaderPilotEnabled||!hasFullDevAccess(state.session))return;
+  await Promise.all([loadAllUsers(),loadBudgetCodes()]);
+  const revision=crypto.randomUUID();
+  await setDoc(doc(db,"pilotSettings","finance"),{revision});
+  await Promise.all(state.users.filter(u=>u.pilotEnabled&&!isSystemAdmin(u)).map(u=>setDoc(doc(db,"pilotBudgetViews",u.uid),pilotBudgetView(u,revision))));
+}
 async function loadBudgetCodes() {
+  if(restrictedPilot()){
+    const snap=await getDoc(doc(db,"pilotBudgetViews",state.session.uid));
+    state.budgetCodes=snap.exists()?(snap.data().codes||[]):[];
+    return;
+  }
   const snap = await getDocs(collection(db, "budgetCodes"));
   state.budgetCodes = snap.docs
     .map(d => ({ id: d.id, ...d.data() }))
@@ -1672,6 +1747,7 @@ function generateFakeEmail(firstName, lastName) {
 async function loginUser(user, credential, stayLoggedIn = false) {
   await applyLoginPersistence(stayLoggedIn);
   setStayLoggedInPreference(stayLoggedIn);
+  if(user.pilotEnabled)throw Error("Use Employee ID sign-in for your invitation or password.");
   if (user.passwordSet) {
     await signInWithEmailAndPassword(auth, user.fakeEmail, credential);
     const fresh = await readUser(user.uid);
@@ -1791,6 +1867,18 @@ async function updateAppUser(form) {
   const roles = [role];
   const teamPosition = form.teamPosition?.value?.trim() || "Unassigned";
   const schoolIds = getFormSchoolIds(form);
+  const existing=state.modal.user;
+  if(existing.pilotEnabled){
+    requirePilotAdmin();
+    if(employeeId!==existing.employeeId)throw Error("Changing a pilot employee ID requires a verified account migration.");
+    const r=state.roles.find(x=>x.key===role);
+    if(!r||!schoolIds.length)throw Error("Choose an active role and assigned school.");
+    if(uid!==state.session.uid && isSystemAdmin({role:r.key,roles:[r.key,r.name]}))throw Error("System admin enrollment is not part of this pilot.");
+    const patch={firstName,lastName,usedName,displayName:`${firstName} ${lastName.slice(0,1)}.`,role,roles,roleId:r.id,teamPosition,schoolIds,updatedAt:serverTimestamp()};
+    await loadBudgetCodes();const finance=await getDoc(doc(db,"pilotSettings","finance"));if(!finance.exists())throw Error("Publish pilot budget views first.");
+    await runTransaction(db,async tx=>{tx.update(doc(db,"users",uid),patch);tx.set(doc(db,"pilotMembers",uid),pilotMemberRecord({...existing,...patch}));tx.set(doc(db,"pilotBudgetViews",uid),pilotBudgetView({...existing,...patch},finance.data().revision));});
+    state.modal=null;showToast("Pilot account permissions updated.");return;
+  }
   /* Team position can remain Unassigned until onboarding is complete. */
 
   await updateDoc(doc(db, "users", uid), {
@@ -1973,11 +2061,11 @@ function hasToolPermission(user, toolKey, permissionKey) {
     ...(Array.isArray(user?.roles) ? user.roles.map(normalizeRoleKey) : [])
   ].filter(Boolean);
 
-  const role = state.roles.find(r => {
+  const role = (user?.roleId && !(devPreviewActive() && user.uid===state.session?.uid) ? state.roles.find(r=>r.id===user.roleId) : state.roles.find(r => {
     const key = normalizeRoleKey(r.key);
     const name = normalizeRoleKey(r.name);
     return roleKeys.includes(key) || roleKeys.includes(name);
-  });
+  }));
 
 
   if (!role) return false;
@@ -2005,7 +2093,7 @@ function legacyToolAllowed(user,key){
     case "maps":case "music":case "notes":case "links":case "villageForms":case "huddle":case "weatherWatch":return team;
     case "spaces":return canUseSystemAdmin(user);
     case "events":return team&&(perm("view","manage")||(roles.some(r=>["leader","owner","admin","systemadmin"].includes(r))&&!state.roles.some(role=>roles.includes(normalizeRoleKey(role.key||role.name))&&role.permissions?.events)));
-    case "moneyRequests":return perm("submit","approvePending","processApproved");
+    case "moneyRequests":return perm("submit","approvePending","processApproved","addReceipts");
     case "campusCares":return perm("submit","assigned","viewAll","manage");
     case "appCamera":case "photoPrint":return perm("use")||common;
     case "coreChampion":return perm("vote","manage")||roles.includes("teacher")||roles.includes("mentor");
@@ -2017,6 +2105,7 @@ function legacyToolAllowed(user,key){
 function roleIdsForToolUser(user){
   const viewed=getPermissionUser(user);
   const keys=new Set([viewed?.role,...(Array.isArray(viewed?.roles)?viewed.roles:[]),...(Array.isArray(viewed?.roleKeys)?viewed.roleKeys:[])].filter(Boolean).map(normalizeRoleKey));
+  if(viewed?.roleId && !(devPreviewActive() && viewed.uid===state.session?.uid))return state.roles.some(r=>r.id===viewed.roleId)?[viewed.roleId]:[];
   return state.roles.filter(r=>[r.id,r.key,r.name].some(v=>keys.has(normalizeRoleKey(v)))).map(r=>r.id);
 }
 function hasConfiguredToolAccess(user,key){
@@ -2031,7 +2120,7 @@ function getAvailableTools(user){
   if(!user)return [];
   if(hasFullDevAccess(user))return [...TOOL_CATALOG];
   if(!appToolsKnown)return [];
-  return TOOL_CATALOG.filter(t=>isToolActive(t.id)&&hasConfiguredToolAccess(user,t.id));
+  return TOOL_CATALOG.filter(t=>(!restrictedPilot(user)||t.id==="moneyRequests")&&isToolActive(t.id)&&hasConfiguredToolAccess(user,t.id)&&(t.id!=="moneyRequests"||legacyToolAllowed(user,t.id)));
 }
 
 function calculateBudgetFormula(formula, enrollment) {
@@ -2112,6 +2201,7 @@ function renderCampusEnrollmentManager() {
   return `<div class="card subtle-card"><h3>Campus enrollment</h3><p class="helper">The DOSO enters enrollment for their assigned campus. All monthly budget formulas use this number. Historical monthly snapshots are not yet implemented.</p><div class="grid two">${state.schools.filter(sc => allowedSchoolIds().includes(sc.id)).map(sc => `<form class="card" data-enrollment-form><input type="hidden" name="schoolId" value="${escapeHtml(sc.id)}"/><label>${escapeHtml(sc.name)}<input name="enrollment" type="number" min="0" step="1" required value="${getCampusEnrollment(sc.id)}" /></label><button type="submit">Save enrollment</button></form>`).join("")}</div></div>`;
 }
 async function addBudgetCode(form) {
+  await invalidatePilotBudgetViews();
   const schoolIds = Array.from(form.querySelectorAll('[name="budgetSchoolIds"]:checked')).map(i => i.value);
   const allSchools = form.allSchools?.checked !== false;
   await setDoc(doc(collection(db, "budgetCodes")), {
@@ -2125,6 +2215,7 @@ async function addBudgetCode(form) {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+  await publishPilotBudgetViews();
   showToast("Budget code added.");
 }
 
@@ -2143,6 +2234,7 @@ async function updateBudgetCode(form) {
       startingBalances[school.id] = {remaining:amount,month:now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0"),setAt:now.toISOString()};
     }
   }
+  await invalidatePilotBudgetViews();
   await updateDoc(doc(db, "budgetCodes", state.modal.budgetCode.id), {
     startingBalances,
     code: form.code.value.trim(),
@@ -2153,15 +2245,18 @@ async function updateBudgetCode(form) {
     schoolIds: allSchools ? [] : schoolIds,
     updatedAt: serverTimestamp()
   });
+  await publishPilotBudgetViews();
   showToast("Budget code updated.");
 }
 
 async function hideBudgetCode(id) {
+  await invalidatePilotBudgetViews();
   await updateDoc(doc(db, "budgetCodes", id), {
     active: false,
     updatedAt: serverTimestamp()
   });
 
+  await publishPilotBudgetViews();
   showToast("Budget code hidden.");
 }
 
@@ -2247,12 +2342,108 @@ async function assertEmployeeIdAvailable(employeeId, excludeUid = '') {
   if (snap.docs.some(d => d.id !== excludeUid)) throw new Error('This employee ID is already assigned to another team member.');
 }
 async function loginWithEmployeeId(form) {
-  const employeeId = cleanEmployeeId(form.employeeId.value);
-  if (!employeeId) throw new Error('Enter your employee ID.');
-  const matches = await getDocs(query(collection(db, 'users'), where('employeeId', '==', employeeId)));
-  const users = matches.docs.map(d => ({ uid:d.id, ...d.data() })).filter(u => u.active !== false && u.accountType !== 'family');
-  if (users.length !== 1) throw new Error(users.length ? 'Employee ID is duplicated. Contact an administrator.' : 'Employee ID not found. Ask your leader to assign your ID in Users.');
-  await loginUser(users[0], form.credential.value, !!form.stayLoggedIn?.checked);
+  const employeeId=cleanEmployeeId(form.employeeId.value);
+  if(!employeeId)throw Error("Enter your employee ID.");
+  await readPilotMode();
+  let directory;
+  try{directory=await getDoc(doc(db,"pilotLogin",employeeId));}catch(err){if(leaderPilotEnabled)throw Error("Sign-in is unavailable. Contact your administrator.");}
+  if(directory?.exists()){
+    const {authEmail}=directory.data();
+    await applyLoginPersistence(!!form.stayLoggedIn?.checked);
+    setStayLoggedInPreference(!!form.stayLoggedIn?.checked);
+    try{
+      const result=await signInWithEmailAndPassword(auth,authEmail,form.credential.value);
+      const profile=await readUser(result.user.uid);
+      if(!profile||profile.active===false||!profile.pilotEnabled||profile.employeeId!==employeeId)throw Error("Account not available");
+      state.session=profile;state.modal=null;
+      if(!profile.passwordSet){renderPilotPasswordSetup();return;}
+      await refreshSessionData();renderHome();return;
+    }catch(err){ await signOut(auth).catch(()=>{});state.session=null;throw Error("Sign-in failed. Check your employee ID and password, or contact your administrator.");}
+  }
+  if(leaderPilotEnabled)throw Error("Sign-in failed. Check your employee ID or contact your administrator.");
+  // Retained only for the existing testing environment before the pilot rules are deployed.
+  const matches=await getDocs(query(collection(db,"users"),where("employeeId","==",employeeId)));
+  const users=matches.docs.map(d=>({uid:d.id,...d.data()})).filter(u=>u.active!==false&&u.accountType!=="family");
+  if(users.length!==1)throw Error("Employee ID not available. Contact your administrator.");
+  if(users[0].pilotEnabled){
+    // Pre-release testing rules might deny the unauthenticated directory lookup.
+    const user=users[0];
+    await applyLoginPersistence(!!form.stayLoggedIn?.checked);
+    setStayLoggedInPreference(!!form.stayLoggedIn?.checked);
+    try{const cred=await signInWithEmailAndPassword(auth,user.fakeEmail,form.credential.value);
+      const profile=await readUser(cred.user.uid);if(!profile||profile.active===false||!profile.pilotEnabled)throw Error("Account unavailable");
+      state.session=profile;if(!profile.passwordSet){renderPilotPasswordSetup();return;}await refreshSessionData();renderHome();return;
+    }catch(err){await signOut(auth).catch(()=>{});state.session=null;throw Error("Sign-in failed. Check your credentials.");}
+  }
+  await loginUser(users[0],form.credential.value,!!form.stayLoggedIn?.checked);
+}
+function renderPilotPasswordSetup(){
+  state.currentView="pilotPassword";
+  $app.innerHTML=`<main class="shell" style="max-width:460px;margin:8vh auto"><section class="card"><h2>Set your permanent password</h2><p class="helper">Your personal invitation code is temporary. Choose a password of at least 12 characters to activate your account.</p><form id="pilotPasswordForm" class="stack">${passwordFieldHtml("temporaryCode","Current invitation code or password",{autocomplete:"current-password"})}${passwordFieldHtml("password","New password",{minlength:12})}${passwordFieldHtml("confirmPassword","Confirm password",{minlength:12})}<div class="actions"><button>Activate account</button><button type="button" class="secondary" data-action="logout">Sign out</button></div></form></section></main>`;
+}
+async function finishPilotPassword(form){
+  const user=auth.currentUser;
+  if(!user||!state.session?.pilotEnabled||state.session.passwordSet)throw Error("Sign in with your invitation code first.");
+  const password=form.password.value;
+  if(password.length<12||password!==form.confirmPassword.value||password===form.temporaryCode.value)throw Error("Choose a different password, at least 12 characters, and enter it twice.");
+  await reauthenticateWithCredential(user,EmailAuthProvider.credential(user.email,form.temporaryCode.value));
+  await updatePassword(user,password);
+  await user.getIdToken(true);
+  await updateDoc(doc(db,"users",user.uid),{passwordSet:true,passwordSetupRequired:false,updatedAt:serverTimestamp()});
+  state.session=await readUser(user.uid);
+  await refreshSessionData();renderHome();showToast("Your account is ready.");
+}
+function requirePilotAdmin(){
+  if(!hasFullDevAccess(state.session)||!auth.currentUser)throw Error("System administrator access required.");
+}
+async function prepareLeaderPilot(form){
+  requirePilotAdmin();
+  const u=state.session,employeeId=cleanEmployeeId(u.employeeId);
+  if(!employeeId||!u.passwordSet||!u.fakeEmail)throw Error("First assign your own employee ID and set a personal password.");
+  if(form.password.value===DEFAULT_AUTH_PASSWORD)throw Error("Set a unique administrator password before preparing the pilot.");
+  await signInWithEmailAndPassword(auth,u.fakeEmail,form.password.value);
+  await assertEmployeeIdAvailable(employeeId,u.uid);
+  const role=state.roles.find(r=>normalizeRoleKey(r.key)===normalizeRoleKey(u.role)||normalizeRoleKey(r.name)===normalizeRoleKey(u.role));
+  const next={...u,pilotEnabled:true,roleId:role?.id||"",passwordSetupRequired:false};
+  await runTransaction(db,async tx=>{
+    const ref=doc(db,"pilotLogin",employeeId);const old=await tx.get(ref);
+    if(old.exists()&&old.data().authEmail!==u.fakeEmail)throw Error("Employee ID already has an invitation.");
+    tx.set(ref,{authEmail:u.fakeEmail});
+    tx.update(doc(db,"users",u.uid),{pilotEnabled:true,roleId:next.roleId,passwordSetupRequired:false});
+    tx.set(doc(db,"pilotMembers",u.uid),pilotMemberRecord(next));
+    tx.set(doc(db,"pilotSettings","config"),{enabled:true});
+  });
+  state.session=next;leaderPilotEnabled=true;state.modal=null;
+  await publishPilotBudgetViews();renderSystemAdmin();showToast("Pilot directory prepared. Verify your admin UID and test candidate rules before inviting leaders.");
+}
+async function invitePilotLeader(form){
+  requirePilotAdmin();
+  if(!state.session.pilotEnabled)throw Error("Prepare the pilot administrator account first.");
+  const employeeId=cleanEmployeeId(form.employeeId.value);
+  const firstName=form.firstName.value.trim(),lastName=form.lastName.value.trim(),role=state.roles.find(r=>r.id===form.roleId.value);
+  const schoolIds=getFormSchoolIds(form),teamPosition=form.teamPosition.value;
+  if(!firstName||!lastName||!employeeId||!role||!schoolIds.length||!teamPosition)throw Error("Complete all fields and assign at least one school.");
+  if(isSystemAdmin({role:role.key,roles:[role.key,role.name]}))throw Error("Select a non-system-admin role.");
+  await assertEmployeeIdAvailable(employeeId);
+  await loadBudgetCodes();const finance=await getDoc(doc(db,"pilotSettings","finance"));if(!finance.exists())throw Error("Publish pilot budget views first.");
+  const revision=finance.data().revision;
+  const alias="pilot-"+crypto.randomUUID()+"@"+SYSTEM_EMAIL_DOMAIN;
+  const code=pilotPassword(crypto);
+  const secondary=getSecondaryAuth();
+  const credential=await createUserWithEmailAndPassword(secondary,alias,code);
+  const uid=credential.user.uid;
+  const profile={firstName,lastName,usedName:`${firstName} ${lastName}`,displayName:`${firstName} ${lastName.slice(0,1)}.`,employeeId,fakeEmail:alias,accountType:"team",role:role.key,roles:[role.key],roleId:role.id,teamPosition,schoolIds,active:true,pilotEnabled:true,passwordRequired:true,passwordSet:false,passwordSetupRequired:true,pinResetRequired:false,onboardingRequired:false,notificationSettings:{inApp:true,push:false},createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+  try{
+    await runTransaction(db,async tx=>{
+      const ref=doc(db,"pilotLogin",employeeId);const existing=await tx.get(ref);
+      if(existing.exists())throw Error("Employee ID already has an invitation.");
+      tx.set(ref,{authEmail:alias});tx.set(doc(db,"users",uid),profile);tx.set(doc(db,"pilotMembers",uid),pilotMemberRecord(profile));tx.set(doc(db,"pilotBudgetViews",uid),pilotBudgetView(profile,revision));
+    });
+  }catch(err){await deleteUser(credential.user).catch(()=>{});throw err;}
+  finally{await signOut(secondary).catch(()=>{});}
+  const link=new URL(location.href);link.search="";link.hash="";link.searchParams.set("employee",employeeId);
+  state.modal={type:"pilotInviteResult",employeeId,code,link:link.href,name:profile.usedName};
+  await loadAllUsers();renderSystemAdmin();
 }
 
 async function addUser(form) {
@@ -2261,6 +2452,8 @@ async function addUser(form) {
   const usedName = form.usedName?.value?.trim() || `${firstName} ${lastName}`;
   const selectedSchoolIds = getFormSchoolIds(form);
   const role = selectedNewUserRole(form);
+  if(roleRequiresPassword(role))throw Error("Use System Admin → Leader pilot to create a secure leadership invitation.");
+  if(leaderPilotEnabled)throw Error("New teacher enrollment is not enabled during the leader pilot.");
   const roles = [role];
   const teamPosition = "Unassigned";
   const pin = "0000";
@@ -2316,6 +2509,7 @@ async function addUser(form) {
 }
 
 async function resetUserPin(uid) {
+  if((await readUser(uid))?.pilotEnabled)throw Error("This account uses a password. PIN reset is not available.");
   await updateDoc(doc(db, "users", uid), {
     pin: "0000",
     pinResetRequired: true,
@@ -2357,6 +2551,11 @@ async function resetUserForOnboarding(uid) {
 async function deleteAppUser(uid) {
   const target = await readUser(uid);
   if (!target) return;
+  if(target.pilotEnabled){
+    requirePilotAdmin();if(uid===state.session.uid)throw Error("You cannot deactivate the pilot administrator.");
+    await runTransaction(db,async tx=>{tx.update(doc(db,"users",uid),{active:false,updatedAt:serverTimestamp()});tx.delete(doc(db,"pilotMembers",uid));tx.delete(doc(db,"pilotLogin",target.employeeId));tx.delete(doc(db,"pilotBudgetViews",uid));});
+    await loadRoster();showToast("Pilot account deactivated. Existing records retained.");return;
+  }
   await deleteDoc(doc(db, "users", uid));
   await createAudit("userDeletedFromFirestore", { uid });
   // Client-side Firebase Auth can only delete the currently signed-in user.
@@ -2369,6 +2568,7 @@ function renderNotificationsPanel() {
   const visibleNotifications=state.notifications.filter(rolloutNotificationVisible);
   return `<div class="notification-panel card">
     <div class="notification-heading"><strong>Notifications</strong><span>${getUnreadNotificationCount()} unread</span></div>
+    ${notificationProblem?'<p class="helper">Notification updates are unavailable. <button type="button" class="secondary small" data-retry-inbox>Retry</button></p>':""}
     ${visibleNotifications.length ? visibleNotifications.map(n => `
       <button type="button" class="notification-row ${notificationRead(n) ? "" : "unread"}" data-open-notification="${n.id}">
         <b>${escapeHtml(n.title || "Notification")}</b>
@@ -2418,9 +2618,9 @@ function pageShell(content) {
   if(state.currentView!=="huddle") huddle.stopWatch();
   const navigation = [
     ["home", "⌂", "Home", true],
-    ["profile", "◉", "My profile", true],
-    ["leadership", "▦", "Leadership", canUseLeadership(state.session)],
-    ["ownersPanel", "◇", "Owners", canUseOwnersPanel(state.session)],
+    ["profile", "◉", "My profile", !restrictedPilot()],
+    ["leadership", "▦", "Leadership", !restrictedPilot()&&canUseLeadership(state.session)],
+    ["ownersPanel", "◇", "Owners", !restrictedPilot()&&canUseOwnersPanel(state.session)],
     ["systemAdmin", "⚙", "System admin", canUseSystemAdmin(state.session)]
   ];
   const pageTitles = { profile: "My profile", events: "Events", curriculum: "Curriculum", home: "Home", leadership: "Leadership", ownersPanel: "Owners", systemAdmin: "System admin" };
@@ -2445,11 +2645,11 @@ function pageShell(content) {
       <div class="vv-main-column">
         <header class="topbar vv-clean-topbar">
           <div class="topbar-inner">
-            <div class="vv-page-heading"><span class="vv-mobile-brand">Village Vibes <span>·</span> </span><strong>${escapeHtml(currentTitle)}</strong>${state.session?.accountType!=="family"?renderWeatherHeader():""}</div>
+            <div class="vv-page-heading"><span class="vv-mobile-brand">Village Vibes <span>·</span> </span><strong>${escapeHtml(currentTitle)}</strong>${state.session?.accountType!=="family"&&!restrictedPilot()?renderWeatherHeader():""}</div>
             <div class="vv-top-actions">
               ${TOOL_BY_ID.has(state.currentView)?favoriteModeButton():""}
               <button class="notification-button vv-icon-button" type="button" data-toggle-notifications aria-label="Notifications" title="Notifications">🔔${getUnreadNotificationCount() ? `<span>${getUnreadNotificationCount()}</span>` : ""}</button>
-              <button class="user-pill clickable-user-pill vv-account-button" type="button" data-open-self-profile title="My profile">${uAvatarForShell(state.session)}<span class="vv-account-name">${escapeHtml(makeDisplayName(state.session))}</span></button>
+              <button class="user-pill clickable-user-pill vv-account-button" type="button" ${restrictedPilot()?"disabled":"data-open-self-profile"} title="My profile">${uAvatarForShell(state.session)}<span class="vv-account-name">${escapeHtml(makeDisplayName(state.session))}</span></button>
             </div>
           </div>
           ${state.notificationsOpen ? renderNotificationsPanel() : ""}
@@ -2533,26 +2733,27 @@ function renderFamilyLogin() {
 }
 
 function renderLanding() {
+  if(leaderPilotEnabled)state.portalChoice="team";
   if (state.portalChoice === "choose") { renderPortalChoice(); return; }
   if (state.portalChoice === "family") { renderFamilyLogin(); return; }
   state.currentView = "landing";
   $app.innerHTML = `
     <main class="shell team-login-v217 team-id-login-v223">
       <section class="hero card login-hero">
-        <button type="button" class="secondary small portal-team-back" data-portal-back>← Back to portals</button>
+        ${leaderPilotEnabled?"":'<button type="button" class="secondary small portal-team-back" data-portal-back>← Back to portals</button>'}
         <div class="logo-row">${getOvaLogoHtml("logo", "OVA")}
           <button class="theme-toggle-button secondary small" type="button" data-toggle-theme>${getThemePreference() === "dark" ? "☀️ Light" : "🌙 Dark"}</button>
         </div>
         <div class="team-id-intro"><div class="portal-login-eyebrow">OAK VILLAGE ACADEMY · TEAM PORTAL</div>
-          <h1>Welcome back, team.</h1><p class="helper">Sign in using your employee ID and your PIN or password.</p></div>
+          <h1>Welcome back, team.</h1><p class="helper">${leaderPilotEnabled?"Sign in using your employee ID and password or your personal invitation code.":"Sign in using your employee ID and your PIN or password."}</p></div>
         <form id="employeeIdLoginForm" class="team-id-form" autocomplete="on">
-          <label>Employee ID<input name="employeeId" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="24" autocomplete="username" placeholder="Enter your clock-in ID" required autofocus></label>
+          <label>Employee ID<input name="employeeId" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="24" autocomplete="username" placeholder="Enter your clock-in ID" value="${escapeHtml((new URLSearchParams(location.search).get("employee")||"").match(/^\d{1,24}$/)?.[0]||"")}" required autofocus></label>
           <label>PIN or password<input name="credential" type="password" autocomplete="current-password" placeholder="Enter your PIN or password" required></label>
           <label class="stay-login-toggle"><input type="checkbox" name="stayLoggedIn" ${getStayLoggedInPreference()?'checked':''} /><span class="stay-switch" aria-hidden="true"></span><span class="stay-text">Stay logged in on this device</span></label>
           <button type="submit">Log In to Team Portal</button>
         </form>
         <p class="helper team-id-help">Don't have an employee ID assigned yet? Ask your leader to add it under <strong>Leadership → Users → Team Members</strong>.</p>
-        <button type="button" class="secondary small" data-show-legacy-roster>Use previous name-based login (migration only)</button>
+        ${leaderPilotEnabled?"":'<button type="button" class="secondary small" data-show-legacy-roster>Use previous name-based login (migration only)</button>'}
         ${state.showLegacyRoster?`<div class="card roster-card"><label>School<select id="schoolSelect">${state.schools.map(sc=>`<option value="${sc.id}" ${sc.id===state.selectedSchoolId?'selected':''}>${escapeHtml(sc.name)}</option>`).join('')}</select></label>${renderRosterSection('Team Members',state.roster,'No team members at this school.')}</div>`:''}
       </section>
     </main>
@@ -2623,6 +2824,7 @@ function shortcutTabMarkup(toolId,tabId,label) {
   return `<span class="vv-shortcut-tab"><button type="button" class="vv-shortcut-tab-link" data-campus-tab="${escapeHtml(tabId)}">${escapeHtml(label)}</button><button type="button" class="vv-shortcut-tab-star ${saved?'is-saved':''}" title="${saved?'Remove shortcut':'Shortcut this tab'}" aria-label="${saved?'Remove shortcut for':'Add shortcut for'} ${escapeHtml(label)}" aria-pressed="${saved}" data-tab-shortcut="${escapeHtml(toolId)}" data-tab-shortcut-id="${escapeHtml(tabId)}" data-tab-shortcut-label="${escapeHtml(label)}">${saved?'★':'☆'}</button></span>`;
 }
 function renderHome() {
+  if(state.session?.pilotEnabled&&!state.session.passwordSet){renderPilotPasswordSetup();return;}
   if (state.session && isOnboardingRequired(state.session)) { renderOnboardingPage(); return; }
   state.currentView = "home";
   if (state.modal && ["login", "adminPasswordLogin"].includes(state.modal.type)) state.modal = null;
@@ -2762,8 +2964,8 @@ function getSchoolNameById(id) {
 }
 
 function getDefaultRequestSchoolId() {
-  const ids = getUserSchoolIds();
-  return ids[0] || state.selectedSchoolId || state.schools[0]?.id || "";
+  const ids=allowedSchoolIds();
+  return ids.includes(state.selectedSchoolId)?state.selectedSchoolId:ids[0]||"";
 }
 
 // Per-budget visibility: old records default to all leaders and owners.
@@ -2818,15 +3020,15 @@ function budgetCodeAppliesToSchool(code, schoolId) {
 }
 
 function getFilteredBudgetCodesForCurrentRequest() {
-  const selected = document.querySelector('[name="requestSchoolId"]')?.value || getDefaultRequestSchoolId();
+  const selected = document.querySelector('[name="requestSchoolId"]')?.value || (state.moneyRequestsTab==="receipts"?state.moneyRequests.find(r=>r.id===state.activeReceiptRequestId)?.requestSchoolId:"") || getDefaultRequestSchoolId();
   return state.budgetCodes.filter(c => budgetCodeAppliesToSchool(c, selected) && canUseBudgetCode(c));
 }
 
 function renderSchoolOptionsForUser(user = state.session, selected = "") {
-  const ids = getUserSchoolIds(user);
-  const options = (ids.length ? state.schools.filter(s => ids.includes(s.id)) : state.schools);
+  const ids=allowedSchoolIds(user);
+  const options=state.schools.filter(s=>ids.includes(s.id));
   const pick = selected || getDefaultRequestSchoolId();
-  return options.map(s => `<option value="${s.id}" ${s.id === pick ? "selected" : ""}>${s.name}</option>`).join("");
+  return options.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === pick ? "selected" : ""}>${escapeHtml(s.name)}</option>`).join("");
 }
 
 function getRequestSchoolName(request) {
@@ -2834,9 +3036,9 @@ function getRequestSchoolName(request) {
 }
 
 function userCanSeeMoneyRequestForStage(request, stage, user = state.session) {
-  if (isSystemAdmin(user)) return true;
+  if (hasFullDevAccess(user)) return true;
   const schoolId = request.requestSchoolId;
-  if (!schoolId) return true;
+  if (!schoolId) return false;
   // Location-scoped stages: DOSO approval and DOSO receipt follow-up should only
   // show requests for schools assigned to that user.
   if (stage === "pendingDoso" || stage === "receipts") {
@@ -2853,7 +3055,7 @@ function userCanSeeMoneyRequestForStage(request, stage, user = state.session) {
 function renderBudgetCategoryOptions(selected = "") {
   const codes = getFilteredBudgetCodesForCurrentRequest();
   return `<option value="">Choose category</option>${codes.map(c => `
-    <option value="${c.category || ""}" data-code="${c.code || ""}" ${String(selected) === String(c.category || "") ? "selected" : ""}>${c.category || "Untitled"}</option>
+    <option value="${escapeHtml(c.category || "")}" data-code="${escapeHtml(c.code || "")}" ${String(selected) === String(c.category || "") ? "selected" : ""}>${escapeHtml(c.category || "Untitled")}</option>
   `).join("")}`;
 }
 
@@ -2926,12 +3128,13 @@ function updateBudgetBalanceHint(input) {
   const code = line.querySelector("[data-budget-code]")?.value.trim().toLowerCase();
   const schoolId = document.querySelector('[name="requestSchoolId"]')?.value || getDefaultRequestSchoolId();
   const match = getFilteredBudgetCodesForCurrentRequest().find(c => String(c.code || "").trim().toLowerCase() === code);
+  if(restrictedPilot()&&!hasToolPermission(state.session,"moneyRequests","processApproved")&&!hasToolPermission(state.session,"moneyRequests","addReceipts")) {hint.textContent=match?"Remaining balance is available to authorized reviewers.":"";return;}
   const balance = match ? getBudgetBalance(match, schoolId) : null;
   hint.innerHTML = match ? `<span>Total remaining <strong>${balance?.remaining != null ? formatCurrency(balance.remaining) : 'Not set'}</strong></span>` : '';
 }
 
 function syncBudgetFromCode(input) {
-  const line = input.closest(".money-request-line");
+  const line = input.closest(".money-request-line, .receipt-line");
   const select = line?.querySelector("[data-budget-category]");
   if (!line || !select) return;
   const match = getFilteredBudgetCodesForCurrentRequest().find(c => String(c.code || "").trim().toLowerCase() === input.value.trim().toLowerCase());
@@ -2940,7 +3143,7 @@ function syncBudgetFromCode(input) {
 }
 
 function syncBudgetFromCategory(select) {
-  const line = select.closest(".money-request-line");
+  const line = select.closest(".money-request-line, .receipt-line");
   const codeInput = line?.querySelector("[data-budget-code]");
   if (!line || !codeInput) return;
   const match = getFilteredBudgetCodesForCurrentRequest().find(c => String(c.category || "") === String(select.value || ""));
@@ -2956,8 +3159,8 @@ function formatMoneyDate(value) {
 }
 
 function getMoneyRequestTotal(request) {
-  return (request.items || []).reduce((total, item) => {
-    return total + (item.customFields || []).reduce((lineTotal, field) => {
+  return (Array.isArray(request.items)?request.items.filter(x=>x&&typeof x==="object"):[]).reduce((total, item) => {
+    return total + (Array.isArray(item.customFields)?item.customFields.filter(x=>x&&typeof x==="object"):[]).reduce((lineTotal, field) => {
       const label = safeLower(field.label || "");
       const raw = String(field.value || "").replace(/[^0-9.-]/g, "");
       const amount = Number(raw);
@@ -2995,15 +3198,15 @@ function modalErrorHtml() {
 function renderMoneyRequestDetails(request) {
   return `
     <div class="money-request-items">
-      ${(request.items || []).map(item => `
+      ${(Array.isArray(request.items)?request.items.filter(x=>x&&typeof x==="object"):[]).map(item => `
         <div class="money-request-item">
-          <strong>${item.requestTypeName || "Request"}</strong>
-          <span>${item.budgetCode || "No code"}</span>
-          <span>${item.budgetCategory || "No category"}</span>
-          ${(item.customFields || []).map(f => `<span><b>${f.label || "Field"}:</b> ${f.value || "—"}</span>`).join("")}
+          <strong>${escapeHtml(item.requestTypeName || "Request")}</strong>
+          <span>${escapeHtml(item.budgetCode || "No code")}</span>
+          <span>${escapeHtml(item.budgetCategory || "No category")}</span>
+          ${(Array.isArray(item.customFields)?item.customFields.filter(x=>x&&typeof x==="object"):[]).map(f => `<span><b>${escapeHtml(f.label || "Field")}:</b> ${escapeHtml(f.value || "—")}</span>`).join("")}
         </div>
       `).join("")}
-      ${request.denialNote ? `<div class="denial-note"><b>Denied:</b> ${request.denialNote}</div>` : ""}
+      ${request.denialNote ? `<div class="denial-note"><b>Denied:</b> ${escapeHtml(request.denialNote)}</div>` : ""}
       ${(request.receipts || []).length ? `<div class="receipt-summary"><b>Receipts:</b> ${(request.receipts || []).length} attached</div>` : ""}
     </div>
   `;
@@ -3017,7 +3220,7 @@ function moneyStatusLabel(status) {
   if (s === "finalApproved") return "Approved";
   if (s === "deniedByDoso") return "Denied by DOSO";
   if (s === "deniedByOwner") return "Denied by Owner";
-  if (s === "selfDosoPasswordNeeded") return "Waiting for your DOSO approval";
+  if (s === "selfDosoPasswordNeeded") return "Pending DOSO Approval";
   return s;
 }
 
@@ -3034,17 +3237,17 @@ function renderMyMoneyRequests() {
       return `<div class="money-request-card ${isOpen ? "open" : ""} ${canEdit ? "denied" : ""}">
         <div class="money-summary-row">
           <button class="money-request-summary" type="button" data-expand-money-request="${request.id}">
-            <strong>${moneyStatusLabel(status)}</strong>
-            <span>${getRequestSchoolName(request)}</span>
-            <span>Submitted: ${formatMoneyDate(request.todayDate)}</span>
-            <span>Needed: ${formatMoneyDate(request.requestedByDate)}</span>
+            <strong>${escapeHtml(moneyStatusLabel(status))}</strong>
+            <span>${escapeHtml(getRequestSchoolName(request))}</span>
+            <span>Submitted: ${escapeHtml(formatMoneyDate(request.todayDate))}</span>
+            <span>Needed: ${escapeHtml(formatMoneyDate(request.requestedByDate))}</span>
             <b>${formatMoneyAmount(getMoneyRequestTotal(request))}</b>
           </button>
           <div class="money-summary-actions">
             ${canEdit ? `<button class="small" type="button" data-edit-denied-money-request="${request.id}">Edit & Resubmit</button>` : ""}
           </div>
         </div>
-        ${request.denialNote ? `<div class="denial-note"><b>Note:</b> ${request.denialNote}</div>` : ""}
+        ${request.denialNote ? `<div class="denial-note"><b>Note:</b> ${escapeHtml(request.denialNote)}</div>` : ""}
         ${isOpen ? renderMoneyRequestDetails(request) : ""}
       </div>`;
     }).join("")}
@@ -3057,24 +3260,24 @@ function renderEditDeniedMoneyRequestModal(request) {
     <div class="modal-backdrop"><form class="modal card wide-modal" id="editDeniedMoneyRequestForm" data-request-id="${request.id}">
       <h2>Edit & Resubmit</h2>
       <p class="helper">Update the request, then resubmit it for approval.</p>
-      ${request.denialNote ? `<div class="denial-note"><b>Denial note:</b> ${request.denialNote}</div>` : ""}
+      ${request.denialNote ? `<div class="denial-note"><b>Denial note:</b> ${escapeHtml(request.denialNote)}</div>` : ""}
       <div class="grid three compact-dates">
         <label>Location<select name="requestSchoolId" required>${renderSchoolOptionsForUser(state.session, request.requestSchoolId)}</select></label>
         <label>Today’s Date<input name="todayDate" type="date" value="${todayIso()}" readonly /></label>
-        <label>Date Requested By<input name="requestedByDate" type="date" value="${request.requestedByDate || ""}" required /></label>
+        <label>Date Requested By<input name="requestedByDate" type="date" value="${escapeHtml(request.requestedByDate || "")}" required /></label>
       </div>
       <div class="edit-money-items">
-        ${(request.items || []).map((item, i) => `
+        ${(Array.isArray(request.items)?request.items.filter(x=>x&&typeof x==="object"):[]).map((item, i) => `
           <div class="money-request-line edit-money-line" data-edit-item-index="${i}">
-            <strong class="money-line-kind">${item.requestTypeName || "Request"}</strong>
-            <label class="money-budget-code">Budget Code<input name="budgetCode_${i}" data-budget-code value="${item.budgetCode || ""}" required /></label>
+            <strong class="money-line-kind">${escapeHtml(item.requestTypeName || "Request")}</strong>
+            <label class="money-budget-code">Budget Code<input name="budgetCode_${i}" data-budget-code value="${escapeHtml(item.budgetCode || "")}" required /></label>
             <label class="money-budget-category">Budget Category<select name="budgetCategory_${i}" data-budget-category required>${renderBudgetCategoryOptions(item.budgetCategory || "")}</select></label>
-            ${(item.customFields || []).map((f, j) => {
+            ${(Array.isArray(item.customFields)?item.customFields.filter(x=>x&&typeof x==="object"):[]).map((f, j) => {
               const name = `field_${i}_${j}`;
               const label = f.label || "Field";
-              if (f.type === "money") return `<label class="money-custom-field money-custom-money">${label}<span class="money-input-wrap"><span class="money-symbol">$</span><input name="${name}" data-money-input inputmode="decimal" value="${f.value || ""}" /></span></label>`;
-              if (f.type === "longText" || f.type === "textarea") return `<label class="money-custom-field money-custom-wide">${label}<textarea name="${name}">${f.value || ""}</textarea></label>`;
-              return `<label class="money-custom-field">${label}<input name="${name}" value="${f.value || ""}" /></label>`;
+              if (f.type === "money") return `<label class="money-custom-field money-custom-money">${escapeHtml(label)}<span class="money-input-wrap"><span class="money-symbol">$</span><input name="${escapeHtml(name)}" data-money-input inputmode="decimal" value="${escapeHtml(f.value || "")}" /></span></label>`;
+              if (f.type === "longText" || f.type === "textarea") return `<label class="money-custom-field money-custom-wide">${escapeHtml(label)}<textarea name="${escapeHtml(name)}">${escapeHtml(f.value || "")}</textarea></label>`;
+              return `<label class="money-custom-field">${escapeHtml(label)}<input name="${escapeHtml(name)}" value="${escapeHtml(f.value || "")}" /></label>`;
             }).join("")}
           </div>
         `).join("")}
@@ -3083,67 +3286,76 @@ function renderEditDeniedMoneyRequestModal(request) {
     </form></div>`;
 }
 
+function requireMoneyPermission(key,schoolId){
+  if(!state.session||!canOpenTool(state.session,"moneyRequests")||!hasToolPermission(state.session,"moneyRequests",key))throw Error("You do not have permission for this action.");
+  if(!allowedSchoolIds().includes(schoolId))throw Error("This request is outside your assigned locations.");
+}
+function validateMoneySubmission(items,schoolId,form){
+  requireMoneyPermission("submit",schoolId);
+  if(!form.requestedByDate?.value||!form.todayDate?.value)throw Error("Please complete the dates.");
+  validateMoneyItems(items,id=>state.moneyRequestTypes.find(t=>t.id===id),item=>{
+    const code=state.budgetCodes.find(c=>String(c.code||"").trim().toLowerCase()===item.budgetCode.toLowerCase()&&c.category===item.budgetCategory&&budgetCodeAppliesToSchool(c,schoolId)&&canUseBudgetCode(c));
+    if(code)item.budgetCode=String(code.code);return code;
+  });
+}
+function moneyEventPatch(event,id,revision){
+  return {lastEvent:event,lastEventId:id,lastActionByUid:state.session.uid,workflowRevision:revision,updatedAt:serverTimestamp()};
+}
+async function moneyTransaction(requestId,expected,event,patcher){
+  const ref=doc(db,"moneyRequests",requestId),eventId=crypto.randomUUID();
+  const record=await runTransaction(db,async tx=>{
+    const snap=await tx.get(ref);if(!snap.exists())throw Error("This request no longer exists.");
+    const live={id:requestId,...snap.data()};
+    if(expected&&(!expected.includes(moneyStage(live.status))))throw Error("This request changed. Refresh its queue before trying again.");
+    const patch=patcher(live);
+    const next={...patch,...moneyEventPatch(event,eventId,(live.workflowRevision||0)+1)};
+    tx.update(ref,next);
+    return {...live,...next};
+  });
+  const failures=await sendMoneyEvent(record,event,eventId).catch(err=>{console.warn("Money alert failed",err);return 1;});
+  return {record,failures};
+}
 async function saveEditedDeniedMoneyRequest(form) {
   const requestId = form.dataset.requestId;
   const request = state.moneyRequests.find(r => r.id === requestId);
   if (!request) throw new Error("Request not found.");
-  const items = (request.items || []).map((item, i) => ({
+  const items = (Array.isArray(request.items)?request.items.filter(x=>x&&typeof x==="object"):[]).map((item, i) => ({
     ...item,
     budgetCode: form[`budgetCode_${i}`]?.value?.trim() || "",
     budgetCategory: form[`budgetCategory_${i}`]?.value?.trim() || "",
-    customFields: (item.customFields || []).map((f, j) => ({ ...f, value: form[`field_${i}_${j}`]?.value || "" }))
+    customFields: (Array.isArray(item.customFields)?item.customFields.filter(x=>x&&typeof x==="object"):[]).map((f, j) => ({ ...f, value: form[`field_${i}_${j}`]?.value || "" }))
   }));
   const requestSchoolId = form.requestSchoolId.value;
-  await updateDoc(doc(db, "moneyRequests", requestId), {
-    status: "pendingDoso",
-    requestSchoolId,
-    requestSchoolName: getSchoolNameById(requestSchoolId),
-    todayDate: form.todayDate.value,
-    requestedByDate: form.requestedByDate.value,
-    items,
-    denialNote: "",
-    deniedByUid: "",
-    deniedByName: "",
-    deniedAt: null,
-    updatedAt: serverTimestamp()
+  validateMoneySubmission(items,requestSchoolId,form);
+  const result=await moneyTransaction(requestId,["deniedByDoso","deniedByOwner"],"resubmitted",live=>{
+    if(live.submittedByUid!==state.session.uid)throw Error("Only the requester may resubmit.");
+    requireMoneyPermission("submit",live.requestSchoolId);
+    if((live.workflowRevision||0)!==(request.workflowRevision||0))throw Error("This request was changed. Reopen the latest version.");
+    return {status:"pendingDoso",requestSchoolId,requestSchoolName:getSchoolNameById(requestSchoolId),todayDate:form.todayDate.value,requestedByDate:form.requestedByDate.value,schoolIds:[requestSchoolId],items,denialNote:"",deniedByUid:"",deniedByName:"",deniedAt:null,dosoApprovedByUid:null,dosoApprovedByName:"",dosoApprovedAt:null,ownerApprovedByUid:null,ownerApprovedByName:"",ownerApprovedAt:null};
   });
-  await createNotification({ title: "Money request resubmitted", body: `${state.session?.firstName || "Someone"} resubmitted a money request for ${getSchoolNameById(requestSchoolId)}.`, toPositions: ["DOSO"], schoolIds: [requestSchoolId], toolKey: "moneyRequests", targetTab: "pendingDoso" });
-  state.modal = null;
-  await loadMoneyRequests();
-  await loadNotifications();
-  state.moneyRequestsTab = "myRequests";
-  showToast("Request resubmitted.");
-  renderMoneyRequestsTool();
+  state.modal=null;state.moneyRequestsTab="myRequests";await finishMoneyMutation("Request resubmitted.",result.failures);
 }
 
-async function denyMoneyRequest(requestId, stage, note) {
-  const request = state.moneyRequests.find(r => r.id === requestId);
-  if (!request) throw new Error("Request not found.");
-  const isDoso = stage === "pendingDoso";
-  await updateDoc(doc(db, "moneyRequests", requestId), {
-    status: isDoso ? "deniedByDoso" : "deniedByOwner",
-    denialNote: note,
-    deniedByUid: state.session?.uid || null,
-    deniedByName: `${state.session?.firstName || ""} ${state.session?.lastName || ""}`.trim(),
-    deniedAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
+async function denyMoneyRequest(requestId,stage,note){
+  const request=state.moneyRequests.find(r=>r.id===requestId);
+  if(!request||!["pendingDoso","pendingOwner"].includes(stage))throw Error("Request not found.");
+  if(!note||note.length>4000)throw Error("Enter a denial note (up to 4,000 characters).");
+  requireMoneyPermission(moneyPermission(stage),request.requestSchoolId);
+  const result=await moneyTransaction(requestId,[stage],"denied",live=>{
+    requireMoneyPermission(moneyPermission(stage),live.requestSchoolId);
+    if((live.workflowRevision||0)!==(request.workflowRevision||0))throw Error("Request changed. Review it before denying.");
+    return {status:stage==="pendingDoso"?"deniedByDoso":"deniedByOwner",denialNote:note,deniedByUid:state.session.uid,deniedByName:getUserUsedName(state.session),deniedAt:serverTimestamp()};
   });
-  await createNotification({ title: "Money request denied", body: note || "A money request needs changes before resubmitting.", toUids: [request.submittedByUid], schoolIds: [request.requestSchoolId].filter(Boolean), toolKey: "moneyRequests", targetTab: "myRequests" });
-  state.modal = null;
-  await loadMoneyRequests();
-  await loadNotifications();
-  state.moneyRequestsTab = stage;
-  showToast("Request denied with note.");
-  renderMoneyRequestsTool();
+  state.modal=null;state.moneyRequestsTab=stage;await finishMoneyMutation("Request denied with note.",result.failures);
 }
 
 function renderReceiptLine(line = {}, index = 0) {
   return `
     <div class="receipt-line" data-receipt-line>
-      <label>Description<input name="receiptDescription_${index}" value="${line.description || ""}" placeholder="Item / note" required /></label>
-      <label>Amount<span class="money-input-wrap"><span class="money-symbol">$</span><input name="receiptAmount_${index}" data-money-input inputmode="decimal" value="${line.amount || ""}" placeholder="0.00" required /></span></label>
+      <label>Description<input name="receiptDescription_${index}" value="${escapeHtml(line.description || "")}" placeholder="Item / note" required /></label>
+      <label>Amount<span class="money-input-wrap"><span class="money-symbol">$</span><input name="receiptAmount_${index}" data-money-input inputmode="decimal" value="${escapeHtml(line.amount || "")}" placeholder="0.00" required /></span></label>
       <label>Budget Code<input name="receiptBudgetCode_${index}" data-budget-code placeholder="Code" required /></label>
-      <label>Budget Category<select name="receiptBudgetCategory_${index}" data-budget-category required><option value="">Choose category</option>${state.budgetCodes.map(b => `<option value="${b.category || ""}">${b.code || ""} — ${b.category || ""}</option>`).join("")}</select></label>
+      <label>Budget Category<select name="receiptBudgetCategory_${index}" data-budget-category required><option value="">Choose category</option>${getFilteredBudgetCodesForCurrentRequest().map(b => `<option value="${escapeHtml(b.category || "")}">${escapeHtml(b.code || "")} — ${escapeHtml(b.category || "")}</option>`).join("")}</select></label>
       <button class="secondary small" type="button" data-remove-receipt-line>Remove</button>
     </div>
   `;
@@ -3195,8 +3407,8 @@ function renderReceiptQueue(canAddReceipts) {
     <div class="receipt-workspace">
       <div class="receipt-request-list">
         ${requests.map(request => `<button type="button" class="receipt-request-button ${request.id === active.id ? "active" : ""}" data-receipt-request="${request.id}">
-          <strong>${request.submittedByName || "Unknown requester"}</strong>
-          <span>${formatMoneyDate(request.requestedByDate)} • ${formatMoneyAmount(getMoneyRequestTotal(request))}</span>
+          <strong>${escapeHtml(request.submittedByName || "Unknown requester")}</strong>
+          <span>${escapeHtml(formatMoneyDate(request.requestedByDate))} • ${formatMoneyAmount(getMoneyRequestTotal(request))}</span>
           <small>${(request.receipts || []).length ? `${(request.receipts || []).length} receipt(s)` : "No receipts yet"}</small>
         </button>`).join("")}
       </div>
@@ -3224,7 +3436,12 @@ async function saveReceiptForMoneyRequest(form) {
     budgetCode: line.querySelector(`[name="receiptBudgetCode_${index}"]`)?.value.trim() || "",
     budgetCategory: line.querySelector(`[name="receiptBudgetCategory_${index}"]`)?.value.trim() || ""
   })).filter(line => line.description || line.amount || line.budgetCode || line.budgetCategory);
-  if (!lines.length) throw new Error("Add at least one receipt line.");
+  if(!lines.length||lines.length>50)throw Error("Add between 1 and 50 receipt lines.");
+  requireMoneyPermission("addReceipts",request.requestSchoolId);
+  for(const line of lines){
+    if(!line.description||!/^\d+(\.\d{1,2})?$/.test(line.amount)||!Number.isFinite(Number(line.amount))||!line.budgetCode||!state.budgetCodes.some(c=>String(c.code||"").toLowerCase()===line.budgetCode.toLowerCase()&&c.category===line.budgetCategory&&budgetCodeAppliesToSchool(c,request.requestSchoolId)&&canUseBudgetCode(c)))throw Error("Each receipt line needs a description, valid amount and matching budget code.");
+  }
+  for(const line of lines)line.budgetCode=String(state.budgetCodes.find(c=>String(c.code||"").toLowerCase()===line.budgetCode.toLowerCase()&&c.category===line.budgetCategory&&budgetCodeAppliesToSchool(c,request.requestSchoolId)&&canUseBudgetCode(c)).code);
   const imageData = await resizeReceiptImage(form.receiptImage?.files?.[0]);
   const receipt = {
     vendor: form.receiptVendor?.value.trim() || "",
@@ -3235,21 +3452,20 @@ async function saveReceiptForMoneyRequest(form) {
     addedByName: `${state.session?.firstName || ""} ${state.session?.lastName || ""}`.trim(),
     addedAtMs: Date.now()
   };
-  await updateDoc(doc(db, "moneyRequests", requestId), {
-    receipts: [...(request.receipts || []), receipt],
-    updatedAt: serverTimestamp()
+  const result=await moneyTransaction(requestId,["finalApproved"],"receipt",live=>{
+    requireMoneyPermission("addReceipts",live.requestSchoolId);
+    const receipts=[...(live.receipts||[]),receipt];
+    if(new TextEncoder().encode(JSON.stringify({...live,receipts})).length>900000)throw Error("This request is approaching its storage limit. Ask an administrator to archive the receipts before adding more.");
+    return {receipts};
   });
-  notifyParticipants("moneyRequests",[request.submittedByUid],"Receipt added","A receipt was added to your money request.",[request.requestSchoolId].filter(Boolean),"myRequests").catch(console.warn);
-  await loadMoneyRequests();
-  showToast("Receipt saved.");
-  renderMoneyRequestsTool();
+  await finishMoneyMutation("Receipt saved.",result.failures);
 }
 
 function normalizeMoneyRequestStatus(status) {
   const value = String(status || "pendingDoso");
   if (value === "pending") return "pendingDoso";
   if (value === "approved") return "pendingOwner";
-  if (value === "selfDosoPasswordNeeded") return "selfDosoPasswordNeeded";
+  if (value === "selfDosoPasswordNeeded") return "pendingDoso";
   return value;
 }
 
@@ -3282,15 +3498,15 @@ function renderMoneyRequestQueue(status, canApproveDoso, canApproveOwner) {
       <div class="money-summary-row">
         ${canBulk ? `<label class="bulk-check"><input type="checkbox" data-select-money-approval="${request.id}" ${selected.has(request.id) ? "checked" : ""} /> Select</label>` : ""}
         <button class="money-request-summary" type="button" data-expand-money-request="${request.id}">
-          <strong>${request.submittedByName || "Unknown requester"}</strong>
-          <span>${getRequestSchoolName(request)}</span>
-          <span>Submitted: ${formatMoneyDate(request.todayDate)}</span>
-          <span>Needed: ${formatMoneyDate(request.requestedByDate)}</span>
+          <strong>${escapeHtml(request.submittedByName || "Unknown requester")}</strong>
+          <span>${escapeHtml(getRequestSchoolName(request))}</span>
+          <span>Submitted: ${escapeHtml(formatMoneyDate(request.todayDate))}</span>
+          <span>Needed: ${escapeHtml(formatMoneyDate(request.requestedByDate))}</span>
           <b>${formatMoneyAmount(total)}</b>
         </button>
         <div class="money-summary-actions">
-          ${!canBulk && status === "pendingDoso" && canApproveDoso ? `<button class="small" type="button" data-doso-approve-money-request="${request.id}">DOSO Approve</button><button class="secondary small" type="button" data-deny-money-request="${request.id}" data-deny-stage="pendingDoso">Deny</button>` : ""}
-          ${!canBulk && status === "pendingOwner" && canApproveOwner ? `<button class="small" type="button" data-owner-approve-money-request="${request.id}">Owner Approve</button><button class="secondary small" type="button" data-deny-money-request="${request.id}" data-deny-stage="pendingOwner">Deny</button>` : ""}
+          ${status === "pendingDoso" && canApproveDoso ? `<button class="small" type="button" data-doso-approve-money-request="${request.id}">DOSO Approve</button><button class="secondary small" type="button" data-deny-money-request="${request.id}" data-deny-stage="pendingDoso">Deny</button>` : ""}
+          ${status === "pendingOwner" && canApproveOwner ? `<button class="small" type="button" data-owner-approve-money-request="${request.id}">Owner Approve</button><button class="secondary small" type="button" data-deny-money-request="${request.id}" data-deny-stage="pendingOwner">Deny</button>` : ""}
           ${status === "finalApproved" && canApproveOwner ? `<button class="secondary small" type="button" disabled>Final Approved</button>` : ""}
         </div>
       </div>
@@ -3305,7 +3521,7 @@ function renderMoneyRequestQueue(status, canApproveDoso, canApproveOwner) {
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(r);
     });
-    body = Array.from(groups.entries()).map(([name, list]) => `<div class="location-request-group"><h3>${name}</h3>${list.map(renderRequestCard).join("")}</div>`).join("");
+    body = Array.from(groups.entries()).map(([name, list]) => `<div class="location-request-group"><h3>${escapeHtml(name)}</h3>${list.map(renderRequestCard).join("")}</div>`).join("");
   } else {
     body = requests.map(renderRequestCard).join("");
   }
@@ -3323,7 +3539,9 @@ async function completeApprovalPassword(password) {
     renderCurrentView();
     return;
   }
-  await signInWithEmailAndPassword(auth, state.session.fakeEmail, password);
+  if(!auth.currentUser||auth.currentUser.uid!==state.session.uid)throw Error("Sign in again.");
+  await reauthenticateWithCredential(auth.currentUser,EmailAuthProvider.credential(auth.currentUser.email,password));
+  await auth.currentUser.getIdToken(true);
   const ids = state.modal.ids || [];
   const stage = state.modal.stage;
   state.modal = null;
@@ -3331,6 +3549,7 @@ async function completeApprovalPassword(password) {
 }
 
 async function completeNukeMoneyRequests(password) {
+  if(leaderPilotEnabled)throw Error("Bulk testing cleanup is disabled during the leader pilot.");
   if (!password) {
     state.modal = { ...state.modal, error: "Enter your password to delete money requests." };
     renderCurrentView();
@@ -3348,38 +3567,25 @@ async function completeNukeMoneyRequests(password) {
   renderSystemAdmin();
 }
 
-async function approveMoneyRequests(ids, stage, passwordVerified = false) {
-  if (!passwordVerified) {
-    openApprovalPasswordModal(ids, stage);
-    return;
+async function approveMoneyRequests(ids,stage,passwordVerified=false){
+  if(!["pendingDoso","pendingOwner"].includes(stage))throw Error("Invalid approval stage.");
+  ids=[...new Set(ids)];
+  if(!passwordVerified){openApprovalPasswordModal(ids,stage);return;}
+  const isDoso=stage==="pendingDoso";let approved=0,failures=0,rejected=0;
+  for(const id of ids){
+    const shown=state.moneyRequests.find(r=>r.id===id);
+    try{
+      const result=await moneyTransaction(id,[stage],isDoso?"dosoApproved":"ownerApproved",live=>{
+        requireMoneyPermission(moneyPermission(stage),live.requestSchoolId);
+        if(!shown||(live.workflowRevision||0)!==(shown.workflowRevision||0))throw Error("Request changed since it was reviewed.");
+        const who=getUserUsedName(state.session);
+        return isDoso?{status:"pendingOwner",dosoApprovedByUid:state.session.uid,dosoApprovedByName:who,dosoApprovedAt:serverTimestamp()}:{status:"finalApproved",ownerApprovedByUid:state.session.uid,ownerApprovedByName:who,ownerApprovedAt:serverTimestamp()};
+      });
+      approved++;failures+=result.failures;
+    }catch(err){rejected++;console.warn("Approval skipped",id,err);}
   }
-  const isDoso = stage === "pendingDoso";
-  for (const id of ids) {
-    await updateDoc(doc(db, "moneyRequests", id), isDoso ? {
-      status: "pendingOwner", dosoApprovedByUid: state.session?.uid || null,
-      dosoApprovedByName: `${state.session?.firstName || ""} ${state.session?.lastName || ""}`.trim(),
-      dosoApprovedAt: serverTimestamp(), updatedAt: serverTimestamp()
-    } : {
-      status: "finalApproved", ownerApprovedByUid: state.session?.uid || null,
-      ownerApprovedByName: `${state.session?.firstName || ""} ${state.session?.lastName || ""}`.trim(),
-      ownerApprovedAt: serverTimestamp(), updatedAt: serverTimestamp()
-    });
-  }
-  if(!isDoso){
-    const requests=ids.map(id=>state.moneyRequests.find(r=>r.id===id)).filter(Boolean);
-    for(const req of requests)notifyParticipants("moneyRequests",[req.submittedByUid],"Money request approved","Your money request has received final approval.",[req.requestSchoolId].filter(Boolean),"myRequests").catch(console.warn);
-  }
-  if (isDoso) {
-    const approvedSchoolIds = Array.from(new Set(ids.map(id => state.moneyRequests.find(r => r.id === id)?.requestSchoolId).filter(Boolean)));
-    await createNotification({ title: "PO ready for owner approval", body: `${ids.length} money request(s) approved by DOSO.`, toRoles: ["owner"], toPositions: ["CFO"], schoolIds: approvedSchoolIds, toolKey: "moneyRequests", targetTab: "pendingOwner" });
-  }
-  await loadMoneyRequests();
-  await loadNotifications();
-  state.selectedMoneyApprovalIds = [];
-  state.moneyRequestsTab = isDoso ? "pendingOwner" : "finalApproved";
-  state.expandedMoneyRequestId = ids[0] || "";
-  showToast(isDoso ? "Money request sent to owner approval." : "Money request fully approved.");
-  renderMoneyRequestsTool();
+  state.selectedMoneyApprovalIds=[];state.moneyRequestsTab=stage;state.expandedMoneyRequestId="";
+  await finishMoneyMutation(`${approved} request(s) approved.${rejected?` ${rejected} could not be approved; review the refreshed queue.`:""}`,failures);
 }
 
 async function submitMoneyRequest(form) {
@@ -3403,45 +3609,19 @@ async function submitMoneyRequest(form) {
   });
 
   const requestSchoolId = form.requestSchoolId?.value || getDefaultRequestSchoolId();
-  // Recheck access on submit; a typed code must not bypass the selector filter.
-  for (const item of items) {
-    if (!item.budgetCode) continue;
-    const matching = state.budgetCodes.find(c => String(c.code || '').trim().toLowerCase() === item.budgetCode.toLowerCase());
-    if (!matching || !budgetCodeAppliesToSchool(matching,requestSchoolId) || !canUseBudgetCode(matching)) {
-      throw new Error('This budget code is not available to your role, position, or campus.');
-    }
-  }
-  const permissionUser = getPermissionUser(state.session);
-  const canAutoApproveDoso = hasToolPermission(permissionUser, "moneyRequests", "approvePending") && userSchoolMatchesScope([requestSchoolId], state.session);
-  const newRequestRef = doc(collection(db, "moneyRequests"));
-  await setDoc(newRequestRef, {
-    status: canAutoApproveDoso ? "selfDosoPasswordNeeded" : "pendingDoso",
-    requestSchoolId,
-    requestSchoolName: getSchoolNameById(requestSchoolId),
-    todayDate: form.todayDate.value,
-    requestedByDate: form.requestedByDate.value,
-    submittedByUid: state.session?.uid || null,
-    submittedByName: `${state.session?.firstName || ""} ${state.session?.lastName || ""}`.trim(),
-    schoolIds: state.session?.schoolIds || [],
-    items,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  });
-
-  if (canAutoApproveDoso) {
-    state.modal = { type: "selfDosoApproval", ids: [newRequestRef.id], stage: "pendingDoso", error: "" };
-  } else {
-    await createNotification({ title: "New money request", body: `${state.session?.firstName || "Someone"} submitted a money request for ${getSchoolNameById(requestSchoolId)}.`, toPositions: ["DOSO"], schoolIds: [requestSchoolId], toolKey: "moneyRequests", targetTab: "pendingDoso" });
-  }
-  await loadMoneyRequests();
-  await loadNotifications();
-  state.moneyRequestsTab = canAutoApproveDoso ? "myRequests" : "pendingDoso";
-  state.expandedMoneyRequestId = "";
-  showToast("Money request submitted.");
-  renderMoneyRequestsTool();
+  validateMoneySubmission(items,requestSchoolId,form);
+  const canAutoApproveDoso=hasToolPermission(state.session,"moneyRequests","approvePending")&&allowedSchoolIds().includes(requestSchoolId);
+  const newRequestRef=doc(collection(db,"moneyRequests")),eventId=crypto.randomUUID();
+  const record={status:"pendingDoso",requestSchoolId,requestSchoolName:getSchoolNameById(requestSchoolId),todayDate:form.todayDate.value,requestedByDate:form.requestedByDate.value,submittedByUid:state.session.uid,submittedByName:getUserUsedName(state.session),schoolIds:[requestSchoolId],items,createdAt:serverTimestamp(),...moneyEventPatch("submitted",eventId,1)};
+  await setDoc(newRequestRef,record);
+  const failures=await sendMoneyEvent({...record,id:newRequestRef.id},"submitted",eventId).catch(err=>{console.warn("Submit alert failed",err);return 1;});
+  state.modal=canAutoApproveDoso?{type:"selfDosoApproval",ids:[newRequestRef.id],stage:"pendingDoso",error:""}:null;
+  state.moneyRequestsTab="myRequests";state.expandedMoneyRequestId=newRequestRef.id;
+  await finishMoneyMutation("Money request submitted.",failures);
 }
 
 function renderMoneyRequestsTool() {
+  if(!canOpenTool(state.session,"moneyRequests")){renderHome();return;}
   state.currentView = "moneyRequests";
 
   const permissionUser = getPermissionUser(state.session);
@@ -3879,7 +4059,7 @@ function renderCoreRoundAdmin(round){
 
 function renderLeadership() {
   state.currentView = "leadership";
-  if (!canUseLeadership(state.session)) {
+  if (restrictedPilot() || !canUseLeadership(state.session)) {
     renderHome();
     return;
   }
@@ -3906,7 +4086,7 @@ function renderLeadership() {
             <span class="vv-users-coming">Coming in a future update</span>
           </section>
           <section class="vv-users-card"><div class="vv-users-card-head"><span class="vv-users-card-icon">♙</span><div><h3>Team Members</h3><p class="helper">Employee IDs, roles, and school assignments</p></div></div>
-            <button type="button" data-modal="addUser">+ Add Team Member</button>
+            ${leaderPilotEnabled?'<button type="button" data-action="systemAdmin">Manage leader invitations in System Admin</button>':'<button type="button" data-modal="addUser">+ Add Team Member</button>'}
             <div class="vv-users-list">${state.users.filter(u=>u.accountType!=='family').map(u=>`<button type="button" class="vv-users-row" data-edit-user="${u.uid}"><span><strong>${escapeHtml(u.firstName||'')} ${escapeHtml(u.lastName||'')}</strong><small>${escapeHtml(u.teamPosition||'Unassigned')} · ${escapeHtml(getPrimaryRole(u))}</small></span><span class="vv-users-id">${u.employeeId?'ID '+escapeHtml(u.employeeId):'ID needed'}</span></button>`).join('')||'<p class="empty">No team members yet.</p>'}</div>
           </section>
         </div>
@@ -7704,8 +7884,10 @@ function renderSystemAdmin() {
         <button class="${state.adminTab === "notifications" ? "active" : ""}" data-tab="notifications">Notifications</button>
         ${isSystemAdmin(state.session)?`<button data-tab="firebaseMonitor" class="${state.adminTab === "firebaseMonitor" ? "active" : ""}">Firebase Monitor</button>`:""}
         <button class="${state.adminTab === "branding" ? "active" : ""}" data-tab="branding">Branding</button>
+        ${hasFullDevAccess(state.session)?`<button class="${state.adminTab==="leaderPilot"?"active":""}" data-tab="leaderPilot">Leader Pilot</button>`:""}
       </div>
 
+      ${state.adminTab==="leaderPilot"&&hasFullDevAccess(state.session)?renderLeaderPilotAdmin():""}
       ${state.adminTab === "firebaseMonitor" && isSystemAdmin(state.session) ? monitorHTML() : ""}
       ${state.adminTab === "schools" ? `
         <div class="actions" style="justify-content:flex-start;">
@@ -7756,7 +7938,7 @@ function renderSystemAdmin() {
       ${state.adminTab === "campusCares" ? `${isSystemAdmin(state.session) ? `<div class="card subtle-card danger-zone"><h3>Dev Testing Cleanup</h3><p class="helper">Deletes every Campus Cares request in Firestore. Use only for testing cleanup.</p><button class="danger" type="button" data-nuke-campus-care-requests>Nuke All Campus Cares Requests</button></div>` : ""}${renderCampusCaresAdminTab()}` : ""}
 
       ${state.adminTab === "moneyRequests" ? `
-        ${isSystemAdmin(state.session) ? `<div class="card subtle-card danger-zone"><h3>Dev Testing Cleanup</h3><p class="helper">Deletes every money request in Firestore. Use only for testing cleanup.</p><button class="danger" type="button" data-nuke-money-requests>Nuke All Money Requests</button></div>` : ""}
+        ${isSystemAdmin(state.session)&&!leaderPilotEnabled ? `<div class="card subtle-card danger-zone"><h3>Dev Testing Cleanup</h3><p class="helper">Deletes every money request in Firestore. Use only for testing cleanup.</p><button class="danger" type="button" data-nuke-money-requests>Nuke All Money Requests</button></div>` : ""}
         <div class="actions" style="justify-content:flex-start;">
           <button data-modal="addMoneyRequestType">Add Request Type</button>
         </div>
@@ -7784,7 +7966,23 @@ function renderAdmin() {
   renderSystemAdmin();
 }
 
+function renderLeaderPilotAdmin(){
+  return `<section class="card subtle-card stack"><h3>Leader pilot · Money Requests</h3><p class="helper">Prepare your administrator account, test the candidate Firebase rules, then create a temporary sign-in code for each leader. Other tools remain administrator-only during this pilot.</p><label>Administrator Firebase UID<input readonly value="${escapeHtml(state.session?.uid||"")}"></label>
+  ${!state.session?.pilotEnabled?`<form class="stack" id="pilotSetupForm"><p>Confirm your existing personal password to prepare your employee-ID sign-in. Do not publish the candidate rules before this step is complete.</p>${passwordFieldHtml("password","Current administrator password",{autocomplete:"current-password"})}<button>Prepare administrator sign-in</button></form>`:`<div class="actions"><button data-modal="pilotInvite">+ Invite leader</button><button type="button" class="secondary" data-publish-pilot-budgets>Refresh pilot budget permissions</button></div><p class="helper">Prepared · in-app setup does not publish Firebase rules. Do not distribute invitations until the rule tests and deployment checks in README are complete.</p><div class="admin-list">${state.users.filter(u=>u.pilotEnabled&&u.uid!==state.session.uid).map(u=>`<div class="admin-list-row"><span><strong>${escapeHtml(u.usedName||u.displayName||"Leader")}</strong><small>${escapeHtml(u.teamPosition||"")} · ${escapeHtml(u.employeeId||"")} · ${u.passwordSet?"Activated":"Awaiting setup"}</small></span><button type="button" class="secondary small" data-edit-user="${escapeHtml(u.uid)}">Manage</button></div>`).join("")||'<p class="empty">No invited leaders yet.</p>'}</div>`}
+  </section>`;
+}
 function renderModal() {
+  if(state.modal.type==="pilotDeactivate"){
+    return `<div class="modal-backdrop"><form class="modal card stack" id="pilotDeactivateForm"><h2>Deactivate ${escapeHtml(getUserUsedName(state.modal.user))}?</h2><p>They will lose pilot access. Existing requests and approval history will remain intact.</p><div class="actions"><button class="danger">Deactivate account</button><button class="secondary" type="button" data-close-modal>Cancel</button></div></form></div>`;
+  }
+  if(state.modal.type==="pilotInvite"){
+    if(!hasFullDevAccess(state.session))return "";
+    const roles=state.roles.filter(r=>!isSystemAdmin({role:r.key,roles:[r.key,r.name]}));
+    return `<div class="modal-backdrop"><form class="modal card stack" id="pilotInviteForm" autocomplete="off"><h2>Invite a leader</h2><div class="grid two"><label>First name<input name="firstName" required></label><label>Last name<input name="lastName" required></label></div><label>Employee ID<input name="employeeId" inputmode="numeric" pattern="[0-9]+" maxlength="24" required></label><label>Role<select name="roleId" required><option value="">Choose role</option>${roles.map(r=>`<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)}</option>`).join("")}</select></label><label>Position<select name="teamPosition" required><option value="">Choose position</option>${state.positions.map(p=>`<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`).join("")}</select></label><strong>Locations</strong><div class="grid two">${state.schools.filter(x=>x.active!==false).map(x=>`<label class="check-row"><input style="width:auto" type="checkbox" name="schoolIds" value="${escapeHtml(x.id)}">${escapeHtml(x.name)}</label>`).join("")}</div><div class="actions"><button>Create invitation</button><button class="secondary" type="button" data-close-modal>Cancel</button></div></form></div>`;
+  }
+  if(state.modal.type==="pilotInviteResult"){
+    const m=state.modal;return `<div class="modal-backdrop"><div class="modal card stack"><h2>Invitation for ${escapeHtml(m.name)}</h2><p class="helper">Copy these now. The temporary code is not saved in Firestore. Send the code to the leader privately. For better security, share the link and code separately. Do not distribute until pilot deployment checks pass.</p><label>Sign-in link<input readonly value="${escapeHtml(m.link)}"></label><label>Employee ID<input readonly value="${escapeHtml(m.employeeId)}"></label><label>Temporary sign-in code<input readonly value="${escapeHtml(m.code)}"></label><div class="actions"><button type="button" data-copy-pilot-invite>Copy link and code</button><button type="button" class="secondary" data-close-modal>Done</button></div></div></div>`;
+  }
   if (state.modal.type === "login") {
     const u = state.modal.user;
     return `
@@ -8251,9 +8449,9 @@ if (state.modal.type === "addUser" || state.modal.type === "editUser") {
         <input type="hidden" name="pin" value="${u.pin || "0000"}" />
         <div class="actions">
           <button>Save Changes</button>
-          <button type="button" class="secondary" data-reset-pin="${u.uid}">Reset PIN</button>
-          ${canUseSystemAdmin(state.session)?`<button type="button" class="secondary" data-reset-user-onboarding="${u.uid}">Reset Onboarding (Testing)</button>`:""}
-          <button type="button" class="danger" data-delete-user="${u.uid}">Delete</button>
+          ${u.pilotEnabled?'<p class="helper">Secure pilot account · password sign-in</p>':`<button type="button" class="secondary" data-reset-pin="${u.uid}">Reset PIN</button>`}
+          ${canUseSystemAdmin(state.session)&&!u.pilotEnabled?`<button type="button" class="secondary" data-reset-user-onboarding="${u.uid}">Reset Onboarding (Testing)</button>`:""}
+          <button type="button" class="danger" data-delete-user="${u.uid}">${u.pilotEnabled?"Deactivate":"Delete"}</button>
           <button type="button" class="secondary" data-close-modal>Cancel</button>
         </div>
       </form></div>`;
@@ -8332,17 +8530,19 @@ function renderNotificationSettings(){
   state.currentView="notificationSettings";
   const tool = PERMISSION_TOOLS.find(t=>t.key==="notifications");
   const settings = state.session?.notificationSettings || {};
-  const rows = (tool?.permissions || []).filter(p=>notificationAllowedForUser(state.session,p.key)).map(p=>`<label class="notification-setting-row"><input type="checkbox" name="${p.key}" ${settings[p.key]!==false?'checked':''}> <span><strong>${escapeHtml(p.label)}</strong><small>${escapeHtml(p.description)}</small></span></label>`).join("");
+  const rows = (tool?.permissions || []).filter(p=>(!restrictedPilot()||p.key==="moneyRequests")&&notificationAllowedForUser(state.session,p.key)).map(p=>`<label class="notification-setting-row"><input type="checkbox" name="${p.key}" ${settings[p.key]!==false?'checked':''}> <span><strong>${escapeHtml(p.label)}</strong><small>${escapeHtml(p.description)}</small></span></label>`).join("");
   $app.innerHTML = pageShell(`<section class="card"><h2>Notifications</h2><p class="helper">Choose the alerts you want. System Admin controls which notification types each role/position is allowed to choose.</p><form id="notificationSettingsForm" class="stack">${rows || '<div class="empty">No notification options are currently available for your role.</div>'}<div class="actions"><button>Save Notifications</button><button type="button" class="secondary" data-action="home">Back Home</button></div></form></section>${state.toast?`<div class="toast">${state.toast}</div>`:""}`);
 }
 async function saveNotificationSettings(form){
   const tool = PERMISSION_TOOLS.find(t=>t.key==="notifications");
   const notificationSettings = { ...(state.session?.notificationSettings || {}) };
   (tool?.permissions || []).forEach(p=>{ if(notificationAllowedForUser(state.session,p.key)) notificationSettings[p.key] = !!form.querySelector(`[name="${p.key}"]`)?.checked; });
-  await updateDoc(doc(db,"users",state.session.uid), { notificationSettings, updatedAt: serverTimestamp() });
+  if(state.session.pilotEnabled){
+    await runTransaction(db,async tx=>{tx.update(doc(db,"users",state.session.uid),{notificationSettings,updatedAt:serverTimestamp()});tx.update(doc(db,"pilotMembers",state.session.uid),{notificationSettings});});
+  }else await updateDoc(doc(db,"users",state.session.uid), { notificationSettings, updatedAt: serverTimestamp() });
   state.session = { ...state.session, notificationSettings };
   state.users = state.users.map(u=>u.uid===state.session.uid ? { ...u, notificationSettings } : u);
-  showToast("Notification settings saved.");
+  syncNotificationRows();showToast("Notification settings saved.");
   renderNotificationSettings();
 }
 
@@ -10075,6 +10275,7 @@ function renderCurrentView() {
   if(state.currentView!=="notes") notesTool.close();
   if(state.currentView!=="links")linksTool.close();
   if (state.publicShareView === "signup") {
+    if(leaderPilotEnabled){state.publicShareView=null;renderLanding();return;}
     renderPublicSignupPage();
     return;
   }
@@ -10087,6 +10288,7 @@ function renderCurrentView() {
     return;
   }
 
+  if(state.session?.pilotEnabled&&!state.session.passwordSet){renderPilotPasswordSetup();return;}
   if (isOnboardingRequired(state.session) && state.currentView !== "onboarding") {
     renderOnboardingPage();
     return;
@@ -10896,17 +11098,25 @@ $app.addEventListener("click", async (e) => {
   if(e.target.closest("[data-open-hidden-tools]")){openHiddenToolsDialog();return;}
   if(e.target.closest("[data-favorite-mode]")){setFavoriteMode(!favoriteMode);return;}
   if (e.target.closest("[data-toggle-theme]")) { await withAppLoading("Switching theme...", async () => { toggleThemePreference(); renderCurrentView(); }); return; }
+  if(e.target.closest("[data-copy-pilot-invite]")&&state.modal?.type==="pilotInviteResult"){try{const m=state.modal;await navigator.clipboard.writeText(`Sign-in: ${m.link}\nEmployee ID: ${m.employeeId}\nTemporary code: ${m.code}`);showToast("Invitation copied.");}catch{showToast("Select and copy the fields manually.");}return;}
+  if(e.target.closest("[data-retry-inbox]")){await watchNotifications();syncNotificationRows();return;}
   if (e.target.closest("[data-toggle-notifications]")) { state.notificationsOpen = !state.notificationsOpen; renderCurrentView(); return; }
-  if (e.target.closest("[data-clear-notifications]")) { await withAppLoading("Clearing notifications...", async () => { await Promise.all(state.notifications.filter(rolloutNotificationVisible).map(n => updateDoc(doc(db, "notifications", n.id), { clearedBy: arrayUnion(state.session.uid), readBy: arrayUnion(state.session.uid) }))); state.notificationsOpen = false; await loadNotifications(); renderCurrentView(); }); return; }
+  if (e.target.closest("[data-clear-notifications]")) { await withAppLoading("Clearing notifications...", async () => { await Promise.all(state.notifications.filter(rolloutNotificationVisible).map(n=>setNotificationRead(n,true))); state.notificationsOpen = false; await loadNotifications(); renderCurrentView(); }); return; }
   const openNotificationId = e.target.closest("[data-open-notification]")?.dataset.openNotification;
   if (openNotificationId) {
     const target=state.notifications.find(n=>n.id===openNotificationId);
     if(!rolloutNotificationVisible(target)){showToast("This tool is currently hidden.");return;}
-    await updateDoc(doc(db, "notifications", openNotificationId), { readBy: arrayUnion(state.session.uid) });
-    const n = state.notifications.find(x => x.id === openNotificationId);
+    await setNotificationRead(target);
+    const n=target;
     state.notificationsOpen = false;
     await loadNotifications();
-    if (n?.toolKey === "moneyRequests") { await refreshMoneyRequestsData(); state.moneyRequestsTab = getNotificationTargetTab(n); renderMoneyRequestsTool(); }
+    if (n?.toolKey === "moneyRequests") { await refreshMoneyRequestsData();const req=state.moneyRequests.find(r=>r.id===n.requestId);state.moneyRequestsTab=getNotificationTargetTab(n);
+      if(req){const stage=moneyStage(req.status),permission=moneyPermission(stage);state.expandedMoneyRequestId=req.id;
+        if(n.targetTab==="receipts"&&stage==="finalApproved")state.activeReceiptRequestId=req.id;
+        else if(req.submittedByUid===state.session.uid&&hasToolPermission(state.session,"moneyRequests","submit"))state.moneyRequestsTab="myRequests";
+        else if(permission&&hasToolPermission(state.session,"moneyRequests",permission))state.moneyRequestsTab=stage==="finalApproved"?"receipts":stage;
+        else if(stage==="finalApproved"&&hasToolPermission(state.session,"moneyRequests","processApproved"))state.moneyRequestsTab="finalApproved";
+      }renderMoneyRequestsTool();}
     else if(n?.toolKey==="villageForms"){ state.currentView="villageForms"; await villageForms.open(); }
     else if(n?.toolKey==="huddle"){ state.currentView="huddle"; await huddle.open(); }
     else if(n?.toolKey==="links"){ state.currentView="links"; linksTool.openReceived(n); }
@@ -10999,6 +11209,8 @@ $app.addEventListener("click", async (e) => {
 
   if (moneyQueueTab) {
     await withAppLoading("Opening tab...", async () => {
+      state.selectedMoneyApprovalIds=[];
+      if(moneyQueueTab!=="submit")await loadMoneyRequests();
       state.moneyRequestsTab = moneyQueueTab;
       state.expandedMoneyRequestId = "";
       renderMoneyRequestsTool();
@@ -11365,6 +11577,8 @@ if (editRoleId) {
     });
     return;
   }
+  if(e.target.closest("[data-publish-pilot-budgets]")){try{await withAppLoading("Refreshing pilot budget permissions...",publishPilotBudgetViews);showToast("Pilot budget permissions refreshed.");}catch(err){showToast("Budget access refresh failed. Retry before inviting leaders.");}return;}
+  if(modalType==="pilotInvite"){if(hasFullDevAccess(state.session)){state.modal={type:"pilotInvite"};renderSystemAdmin();}return;}
   if (modalType) {
     await withAppLoading("Opening form...", async () => {
       await refreshAdminData();
@@ -11389,8 +11603,8 @@ if (editRoleId) {
   if (action === "profile") { state.modal = null; renderProfileHome(); return; }
   if (action === "home") { await withAppLoading("Loading home...", async () => renderHome()); return; }
   if (action === "onboarding") { await withAppLoading("Loading onboarding...", async () => renderOnboardingPage()); return; }
-  if (action === "leadership") { await withAppLoading("Opening Leadership Panel...", async () => { await refreshAdminDataForNavigation(); await applyCoreChampionAutoOpenIfDue(); renderLeadership(); }); return; }
-  if (action === "ownersPanel") { await withAppLoading("Opening Owners Panel...", async () => { await refreshAdminDataForNavigation(); renderOwnersPanel(); }); return; }
+  if (action === "leadership") { if(restrictedPilot()){renderHome();return;} await withAppLoading("Opening Leadership Panel...", async () => { await refreshAdminDataForNavigation(); await applyCoreChampionAutoOpenIfDue(); renderLeadership(); }); return; }
+  if (action === "ownersPanel") { if(restrictedPilot()){renderHome();return;} await withAppLoading("Opening Owners Panel...", async () => { await refreshAdminDataForNavigation(); renderOwnersPanel(); }); return; }
   if (action === "systemAdmin") { await withAppLoading("Opening System Admin...", async () => { await refreshAdminDataForNavigation(); renderSystemAdmin(); }); return; }
   if (action === "notificationSettings") { await withAppLoading("Opening notifications...", async () => { renderNotificationSettings(); }); return; }
   if (action === "admin") { await withAppLoading("Opening System Admin...", async () => { await refreshAdminDataForNavigation(); renderSystemAdmin(); }); return; }
@@ -11660,6 +11874,8 @@ if (editRoleId) {
   }
 
   if (deleteUid) {
+    const target=state.users.find(u=>u.uid===deleteUid);
+    if(target?.pilotEnabled){if(!hasFullDevAccess(state.session))return;state.modal={type:"pilotDeactivate",user:target};renderLeadership();return;}
     if (confirm("Delete this user from Firestore? Firebase Auth deletion needs a later Cloud Function.")) await deleteAppUser(deleteUid);
     state.modal = null;
     await refreshAdminData();
@@ -12203,6 +12419,8 @@ $app.addEventListener("submit", async (e) => {
 
   e.preventDefault();
   const form = e.target;
+  if(form.dataset.vvSaving==="true")return;
+  form.dataset.vvSaving="true";
   showAppLoading(form.id === "loginForm" ? "Logging in..." : "Saving...");
   try {
     await new Promise(resolve => requestAnimationFrame(resolve));
@@ -12217,6 +12435,10 @@ $app.addEventListener("submit", async (e) => {
     if (form.id === "campusCareLocationForm") { await saveCampusCareLocation(form); await loadCampusCaresAdmin(); adminDataLoadedAt=0; renderSystemAdmin(); hideAppLoading(); return; }
     if (form.id === "campusCareStatusForm") { await saveCampusCareStatus(form); await loadCampusCaresAdmin(); adminDataLoadedAt=0; renderSystemAdmin(); hideAppLoading(); return; }
     if (form.id === "campusCareNotesForm" || form.id === "campusCareLeaderNotesForm") { await saveCampusTaskNote(form); hideAppLoading(); return; }
+    if(form.id==="pilotPasswordForm"){await finishPilotPassword(form);hideAppLoading();return;}
+    if(form.id==="pilotSetupForm"){await prepareLeaderPilot(form);hideAppLoading();return;}
+    if(form.id==="pilotInviteForm"){await invitePilotLeader(form);hideAppLoading();return;}
+    if(form.id==="pilotDeactivateForm"){await deleteAppUser(state.modal.user.uid);state.modal=null;await loadAllUsers();renderLeadership();hideAppLoading();return;}
     if (form.id === "employeeIdLoginForm") { await loginWithEmployeeId(form); hideAppLoading(); return; }
     if (form.id === "appGalleryUploadForm") {await saveAppGalleryPhotos(form);hideAppLoading();return;}
     if (form.id === "campusDiscussionImagesForm") { await saveDiscussionImages(form); hideAppLoading(); return; }
@@ -12269,10 +12491,11 @@ $app.addEventListener("submit", async (e) => {
       if (form.applyRollover.checked) updates.monthlyRollover = form.monthlyRollover.checked;
       if (!Object.keys(updates).length) throw Error("Select at least one setting to update.");
       if (!window.confirm(`Apply these settings to all ${state.budgetCodes.length} budget codes?`)) return;
+      await invalidatePilotBudgetViews();
       for (const code of state.budgetCodes) await updateDoc(doc(db, "budgetCodes", code.id), { ...updates, updatedAt: serverTimestamp() });
       await loadBudgetCodes();
       state.modal = null;
-      showToast(`Updated ${state.budgetCodes.length} budget codes.`);
+      await publishPilotBudgetViews();showToast(`Updated ${state.budgetCodes.length} budget codes.`);
       renderOwnersPanel();
     } catch(err) { showToast(err.message || "Unable to update budget codes."); }
     return;
@@ -12311,7 +12534,7 @@ $app.addEventListener("submit", async (e) => {
       return;
     }
     showToast(err.message || "Something went wrong.");
-  }
+  }finally{delete form.dataset.vvSaving;}
 });
 
 
@@ -12541,6 +12764,7 @@ document.addEventListener("click", async function vvLetterlandExtraActions(e) {
   try {
     clearOldAppCachesInBackground();
     const shareParam = new URLSearchParams(window.location.search).get("share");
+    if(new URLSearchParams(location.search).has("employee"))state.portalChoice="team";
     if (shareParam) state.publicShareView = shareParam;
     try {
       if (!shareParam) {

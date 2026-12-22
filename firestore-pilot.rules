@@ -1,0 +1,221 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // RELEASE CANDIDATE. Replace only after verifying your administrator's Auth UID.
+    // No legacy signed-in catch-all: overlapping allow statements are ORed.
+    function adminUid() { return "REPLACE_WITH_VERIFIED_ADMIN_AUTH_UID"; }
+    function signedIn() { return request.auth != null; }
+    function admin() { return signedIn() && request.auth.uid == adminUid(); }
+    function self(uid) { return signedIn() && request.auth.uid == uid; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function profile(uid) { return get(userPath(uid)).data; }
+    function enrolled(u) {
+      return u.get('active',false) == true && u.get('pilotEnabled',false) == true && u.get('accountType','team') == 'team';
+    }
+    function authenticatedPilot() {
+      return signedIn() && enrolled(profile(request.auth.uid));
+    }
+    function pilot() { return authenticatedPilot() && profile(request.auth.uid).get('passwordSet',false) == true; }
+    function schoolMember(u,school) { return school is string && school.size() > 0 && school in u.get('schoolIds',[]); }
+    function role(u) { return get(/databases/$(database)/documents/roles/$(u.roleId)).data; }
+    function permission(u,tool,key) {
+      let r=role(u);
+      let p=r.get('permissions',{}).get(tool,{}).get(key,{});
+      let positions=p.get('positions',[]);
+      return r.get('active',true) == true && p.get('enabled',false) == true &&
+        (positions.size()==0 || '__any__' in positions || u.get('teamPosition','') in positions);
+    }
+    function moneyTool(u) {
+      let t=get(/databases/$(database)/documents/appTools/moneyRequests).data;
+      let access=t.get('accessRoles',null);
+      return t.get('active',true)==true && (access==null || u.roleId in access);
+    }
+    function moneyRole(u) { return permission(u,'moneyRequests','submit') || permission(u,'moneyRequests','approvePending') || permission(u,'moneyRequests','processApproved') || permission(u,'moneyRequests','addReceipts'); }
+    function moneyPerm(key) { return pilot() && moneyTool(profile(request.auth.uid)) && permission(profile(request.auth.uid),'moneyRequests',key); }
+    function moneySchool(school) { return pilot() && schoolMember(profile(request.auth.uid),school); }
+    function freshPassword() {
+      return request.auth.token.auth_time is int &&
+        request.time.toMillis() - request.auth.token.auth_time * 1000 <= 300000;
+    }
+    function stageDoso(d) { return d.status in ['pendingDoso','pending','selfDosoPasswordNeeded']; }
+    function stageOwner(d) { return d.status in ['pendingOwner','approved']; }
+    function approved(d) { return d.status=='finalApproved'; }
+    function denied(d) { return d.status in ['deniedByDoso','deniedByOwner']; }
+    function moneyRead(d) {
+      return (d.submittedByUid==request.auth.uid && moneyPerm('submit')) ||
+        (moneySchool(d.requestSchoolId) &&
+        ((stageDoso(d) && moneyPerm('approvePending')) ||
+        (stageOwner(d) && moneyPerm('processApproved')) ||
+        (approved(d) && (moneyPerm('processApproved') || moneyPerm('addReceipts')))));
+    }
+    function validEvent(d,event,rev) {
+      return d.workflowRevision==rev && d.lastEvent==event &&
+        d.lastEventId is string && d.lastEventId.size()==36 &&
+        d.lastActionByUid==request.auth.uid && d.updatedAt==request.time;
+    }
+    function eventFields() { return ['workflowRevision','lastEvent','lastEventId','lastActionByUid','updatedAt']; }
+    function changedOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields.concat(eventFields()));
+    }
+    function submissionShape(d) {
+      return d.requestSchoolId is string && d.schoolIds==[d.requestSchoolId] &&
+        d.requestSchoolName is string && d.todayDate is string && d.todayDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') &&
+        d.requestedByDate is string && d.requestedByDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') &&
+        d.items is list && d.items.size()>0 && d.items.size()<=50 &&
+        d.items[0] is map && d.submittedByName is string && d.submittedByName.size()<=200;
+    }
+    function createRequest(d) {
+      return moneyPerm('submit') && moneySchool(d.requestSchoolId) &&
+        d.keys().hasOnly(['status','requestSchoolId','requestSchoolName','todayDate','requestedByDate','submittedByUid','submittedByName','schoolIds','items','createdAt','updatedAt','workflowRevision','lastEvent','lastEventId','lastActionByUid']) &&
+        submissionShape(d) && budgetLines(d.items,d.requestSchoolId) && d.status=='pendingDoso' && d.submittedByUid==request.auth.uid &&
+        d.createdAt==request.time && validEvent(d,'submitted',1);
+    }
+    function dosoApproval(old,d) {
+      return stageDoso(old) && moneyPerm('approvePending') && freshPassword() &&
+        d.status=='pendingOwner' && d.dosoApprovedByUid==request.auth.uid && d.dosoApprovedAt==request.time &&
+        d.dosoApprovedByName is string && changedOnly(['status','dosoApprovedByUid','dosoApprovedByName','dosoApprovedAt']) &&
+        validEvent(d,'dosoApproved',old.get('workflowRevision',0)+1);
+    }
+    function ownerApproval(old,d) {
+      return stageOwner(old) && moneyPerm('processApproved') && freshPassword() &&
+        d.status=='finalApproved' && d.ownerApprovedByUid==request.auth.uid && d.ownerApprovedAt==request.time &&
+        d.ownerApprovedByName is string && changedOnly(['status','ownerApprovedByUid','ownerApprovedByName','ownerApprovedAt']) &&
+        validEvent(d,'ownerApproved',old.get('workflowRevision',0)+1);
+    }
+    function denial(old,d) {
+      return ((stageDoso(old) && moneyPerm('approvePending') && d.status=='deniedByDoso') ||
+        (stageOwner(old) && moneyPerm('processApproved') && d.status=='deniedByOwner')) &&
+        d.deniedByUid==request.auth.uid && d.deniedAt==request.time && d.denialNote is string && d.denialNote.size()>0 && d.denialNote.size()<=4000 &&
+        d.deniedByName is string && changedOnly(['status','denialNote','deniedByUid','deniedByName','deniedAt']) &&
+        validEvent(d,'denied',old.get('workflowRevision',0)+1);
+    }
+    function resubmit(old,d) {
+      return denied(old) && old.submittedByUid==request.auth.uid && moneyPerm('submit') &&
+        moneySchool(d.requestSchoolId) && submissionShape(d) && budgetLines(d.items,d.requestSchoolId) && d.status=='pendingDoso' &&
+        d.denialNote=='' && d.deniedByUid=='' && d.deniedByName=='' && d.deniedAt==null &&
+        d.dosoApprovedByUid==null && d.dosoApprovedByName=='' && d.dosoApprovedAt==null &&
+        d.ownerApprovedByUid==null && d.ownerApprovedByName=='' && d.ownerApprovedAt==null &&
+        changedOnly(['status','requestSchoolId','requestSchoolName','schoolIds','todayDate','requestedByDate','items','denialNote','deniedByUid','deniedByName','deniedAt','dosoApprovedByUid','dosoApprovedByName','dosoApprovedAt','ownerApprovedByUid','ownerApprovedByName','ownerApprovedAt']) &&
+        validEvent(d,'resubmitted',old.get('workflowRevision',0)+1);
+    }
+    function receiptAppend(old,d) {
+      let prior=old.get('receipts',[]);
+      let r=d.receipts[prior.size()];
+      return approved(old) && moneyPerm('addReceipts') && changedOnly(['receipts']) &&
+        d.receipts is list && d.receipts.size()==prior.size()+1 &&
+        d.receipts==prior.concat([r]) && r.addedByUid==request.auth.uid &&
+        r.vendor is string && r.receiptDate is string && r.imageData is string &&
+        budgetLines(r.lines,old.requestSchoolId) &&
+        validEvent(d,'receipt',old.get('workflowRevision',0)+1);
+    }
+
+    // All other existing tools remain accessible to the explicitly verified administrator
+    // but are denied by default to pilot leaders. This is deliberately NOT an all-staff ruleset.
+    match /{document=**} { allow read, write: if admin(); }
+
+    // Public sign-in information: exact document get only, never list or raw employee profiles.
+    // The directory stores only an Auth alias, not a PIN, password, or role.
+    match /pilotLogin/{employeeId} {
+      allow get: if resource.data.keys().hasOnly(['authEmail']) && resource.data.authEmail is string;
+    }
+    match /pilotSettings/config { allow get: if true; }
+    match /appSettings/branding { allow get: if true; }
+    match /users/{uid} {
+      allow get: if self(uid) && enrolled(resource.data);
+      // Do not let a staff client modify its own role, position, campus, enrollment,
+      // account state, Auth alias, or employee ID.
+      allow update: if self(uid) && enrolled(resource.data) &&
+        ((resource.data.get('passwordSet',false)==false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['passwordSet','passwordSetupRequired','updatedAt']) &&
+          request.resource.data.passwordSet==true && request.resource.data.passwordSetupRequired==false && request.resource.data.updatedAt==request.time && freshPassword()) ||
+         (pilot() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notificationSettings','updatedAt']) &&
+          request.resource.data.notificationSettings is map && request.resource.data.updatedAt==request.time));
+    }
+    // Minimal staff directory required for routing notifications; no employee IDs or credentials.
+    match /pilotMembers/{uid} {
+      allow read: if pilot();
+      allow update: if self(uid) && pilot() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notificationSettings']) &&
+        request.resource.data.notificationSettings==getAfter(userPath(uid)).data.notificationSettings;
+    }
+    match /roles/{id} { allow read: if pilot(); }
+    match /positions/{id} { allow read: if pilot(); }
+    match /schools/{id} { allow read: if pilot(); }
+    match /appTools/{id} { allow read: if pilot(); }
+    match /moneyRequestTypes/{id} { allow read: if pilot() && moneyTool(profile(request.auth.uid)) && moneyRole(profile(request.auth.uid)); }
+    // Raw multi-campus budget documents are admin-only. The admin publishes
+    // a projection of eligible codes and assigned-campus balances per pilot UID.
+    function budgetView(uid) { return get(/databases/$(database)/documents/pilotBudgetViews/$(uid)).data; }
+    function currentBudgetView(v,u) {
+      return v.revision==get(/databases/$(database)/documents/pilotSettings/finance).data.revision &&
+        v.roleId==u.roleId && v.teamPosition==u.teamPosition && v.schoolIds==u.schoolIds;
+    }
+    match /pilotBudgetViews/{uid} {
+      allow get: if self(uid) && pilot() && moneyTool(profile(uid)) && moneyRole(profile(uid)) && currentBudgetView(resource.data,profile(uid));
+    }
+    function budgetLine(lines,i,allowed) {
+      return lines.size()<=i || (lines[i] is map && lines[i].budgetCode is string &&
+        lines[i].budgetCategory is string && lines[i].budgetCategory.size()>0 &&
+        allowed.get(lines[i].budgetCode,'')==lines[i].budgetCategory);
+    }
+    function budgetLines(lines,school) {
+      let v=budgetView(request.auth.uid);
+      let allowed=v.allowedBySchool.get(school,{});
+      return currentBudgetView(v,profile(request.auth.uid)) && lines is list && lines.size()>0 && lines.size()<=50 &&
+        budgetLine(lines,0,allowed) && budgetLine(lines,1,allowed) && budgetLine(lines,2,allowed) && budgetLine(lines,3,allowed) && budgetLine(lines,4,allowed) &&
+        budgetLine(lines,5,allowed) && budgetLine(lines,6,allowed) && budgetLine(lines,7,allowed) && budgetLine(lines,8,allowed) && budgetLine(lines,9,allowed) &&
+        budgetLine(lines,10,allowed) && budgetLine(lines,11,allowed) && budgetLine(lines,12,allowed) && budgetLine(lines,13,allowed) && budgetLine(lines,14,allowed) &&
+        budgetLine(lines,15,allowed) && budgetLine(lines,16,allowed) && budgetLine(lines,17,allowed) && budgetLine(lines,18,allowed) && budgetLine(lines,19,allowed) &&
+        budgetLine(lines,20,allowed) && budgetLine(lines,21,allowed) && budgetLine(lines,22,allowed) && budgetLine(lines,23,allowed) && budgetLine(lines,24,allowed) &&
+        budgetLine(lines,25,allowed) && budgetLine(lines,26,allowed) && budgetLine(lines,27,allowed) && budgetLine(lines,28,allowed) && budgetLine(lines,29,allowed) &&
+        budgetLine(lines,30,allowed) && budgetLine(lines,31,allowed) && budgetLine(lines,32,allowed) && budgetLine(lines,33,allowed) && budgetLine(lines,34,allowed) &&
+        budgetLine(lines,35,allowed) && budgetLine(lines,36,allowed) && budgetLine(lines,37,allowed) && budgetLine(lines,38,allowed) && budgetLine(lines,39,allowed) &&
+        budgetLine(lines,40,allowed) && budgetLine(lines,41,allowed) && budgetLine(lines,42,allowed) && budgetLine(lines,43,allowed) && budgetLine(lines,44,allowed) &&
+        budgetLine(lines,45,allowed) && budgetLine(lines,46,allowed) && budgetLine(lines,47,allowed) && budgetLine(lines,48,allowed) && budgetLine(lines,49,allowed);
+    }
+    match /campusEnrollments/{schoolId} { allow get: if moneySchool(schoolId); }
+    match /moneyRequests/{id} {
+      allow get, list: if pilot() && moneyRead(resource.data);
+      allow create: if createRequest(request.resource.data);
+      allow update: if moneySchool(resource.data.requestSchoolId) &&
+        (dosoApproval(resource.data,request.resource.data) ||
+         ownerApproval(resource.data,request.resource.data) ||
+         denial(resource.data,request.resource.data) ||
+         resubmit(resource.data,request.resource.data) ||
+         receiptAppend(resource.data,request.resource.data));
+    }
+
+    function recipientPermission(uid,u,school,key) {
+      return uid==adminUid() || (schoolMember(u,school) && permission(u,'moneyRequests',key));
+    }
+    function recipientAllowed(uid,u,r,event) {
+      return enrolled(u) && u.get('notificationSettings',{}).get('inApp',true)!=false &&
+        u.get('notificationSettings',{}).get('moneyRequests',true)!=false &&
+        (uid==adminUid() || (moneyTool(u) && permission(u,'notifications','moneyRequests'))) &&
+        (((event=='denied'||event=='receipt'||event=='ownerApproved') && uid==r.submittedByUid &&
+           (uid==adminUid() || permission(u,'moneyRequests','submit'))) ||
+         ((event=='submitted'||event=='resubmitted') && recipientPermission(uid,u,r.requestSchoolId,'approvePending')) ||
+         (event=='dosoApproved' && recipientPermission(uid,u,r.requestSchoolId,'processApproved')) ||
+         (event=='ownerApproved' && recipientPermission(uid,u,r.requestSchoolId,'addReceipts')));
+    }
+    function validMoneyAlert(uid,id,d) {
+      let r=get(/databases/$(database)/documents/moneyRequests/$(d.requestId)).data;
+      return pilot() && uid!=request.auth.uid && d.recipientUid==uid && d.senderUid==request.auth.uid &&
+        d.keys().hasOnly(['recipientUid','senderUid','requestId','eventId','event','toolKey','targetTab','title','body','schoolIds','cleared','createdAt']) &&
+        d.toolKey=='moneyRequests' && d.eventId==id && d.eventId==r.lastEventId && d.event==r.lastEvent &&
+        r.lastActionByUid==request.auth.uid && d.schoolIds==[r.requestSchoolId] &&
+        d.title is string && d.title.size()<=100 && d.body is string && d.body.size()<=300 &&
+        d.targetTab in ['pendingDoso','pendingOwner','myRequests','receipts'] && d.cleared==false && d.createdAt==request.time &&
+        recipientAllowed(uid,profile(uid),r,d.event);
+    }
+    match /pilotInbox/{uid}/items/{id} {
+      allow get, list: if self(uid) && pilot();
+      allow create: if validMoneyAlert(uid,id,request.resource.data);
+      allow update: if self(uid) && pilot() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy','clearedBy','cleared']) &&
+        request.resource.data.get('readBy',[])==[uid] &&
+        request.resource.data.get('clearedBy',[]) in [[],[uid]] &&
+        request.resource.data.cleared is bool && (request.resource.data.cleared==false || request.resource.data.clearedBy==[uid]);
+    }
+  }
+}

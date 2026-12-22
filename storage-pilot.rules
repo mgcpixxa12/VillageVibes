@@ -1,0 +1,11 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Pilot Money Requests do not need Storage access; receipt images currently
+    // live in Firestore. Replace with the same verified administrator UID.
+    match /{path=**} {
+      allow read, write: if request.auth != null &&
+        request.auth.uid == "REPLACE_WITH_VERIFIED_ADMIN_AUTH_UID";
+    }
+  }
+}
