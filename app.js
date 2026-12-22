@@ -1,5 +1,6 @@
+import {TOOL_CATALOG,TOOL_BY_ID,EXTRA_TOOL_DEFAULTS,missingToolDefaults} from "./tool-catalog.js?v=325";
 import {locationTree} from "./location-tree.js?v=323";
-import {createSpaces} from "./spaces-tool.js?v=323";
+import {createSpaces} from "./spaces-tool.js?v=325";
 import {createMusic} from "./music-tool.js?v=323";
 import {createNotes} from "./notes-tool.js?v=323";
 import {configureMonitor,monitorHTML} from "./firebase-monitor.js?v=323";
@@ -51,7 +52,7 @@ function vvRecordRead(ref, count) {
 async function getDoc(ref) { const result=await firebaseGetDoc(ref); vvRecordRead(ref,result.exists()?1:0); return result; }
 async function getDocs(ref, fresh=false) { const result=await (fresh ? getDocsFromServer(ref) : firebaseGetDocs(ref)); vvRecordRead(ref,result.size); return result; }
 window.vvReadReport = () => { const rows=Array.from(vvReadStats,([source,stats])=>({source,...stats})); console.table(rows); return rows; };
-const VV_APP_VERSION = "v324-admin-tool-visibility";
+const VV_APP_VERSION = "v325-configurable-tools";
 console.log("VILLAGE VIBES PHASE 1 VERSION:", VV_APP_VERSION);
 const DEV_MODE = false;
 
@@ -303,7 +304,7 @@ function getCampusCaresOpenPreference() { return getToolPrefs().campusCaresOpenM
 function setCampusCaresOpenPreference(mode) { const prefs=getToolPrefs(); prefs.campusCaresOpenMode=mode; saveToolPrefs(prefs); }
 function isToolBookmarked(toolId) { return (getToolPrefs().bookmarks || []).includes(toolId); }
 function isToolHidden(toolId) { return (getToolPrefs().hidden || []).includes(toolId); }
-function getToolConfig(toolKey) { return state.appTools.find(t => (t.key || t.id) === toolKey) || {}; }
+function getToolConfig(toolKey) { return state.appTools.find(t=>t.id===toolKey&&(t.key||t.id)===toolKey) || state.appTools.find(t => (t.key || t.id) === toolKey) || {}; }
 function isToolActive(toolKey) {
   return getToolConfig(toolKey).active !== false;
 }
@@ -311,28 +312,26 @@ function canOpenTool(user, toolKey) {
   return !!user && getAvailableTools(user).some(t => t.id === toolKey);
 }
 function getToolDisplay(tool) {
-  const cfg = getToolConfig(tool.id);
-  const safeName = tool.id === "villageVoice" && (!cfg.name || cfg.name === "Village Voice" || cfg.name === "The Village Voice") ? "Printables" : (cfg.name || tool.title);
-  return { ...tool, title: safeName, desc: cfg.description || tool.desc, imageData: cfg.imageData || "" };
+  const cfg=getToolConfig(tool.id);
+  return {...tool,title:cfg.name||tool.title,desc:cfg.description??tool.desc,imageData:cfg.imageData||""};
 }
 function orderToolsForHome(tools) {
-  const prefs = getToolPrefs();
-  const idx = new Map((prefs.order || []).map((id, i) => [id, i]));
-  return [...tools].sort((a,b)=>(idx.has(a.id)?idx.get(a.id):999)-(idx.has(b.id)?idx.get(b.id):999) || String(a.title).localeCompare(String(b.title)));
+  const prefs=getToolPrefs(),idx=new Map((prefs.order||[]).map((id,i)=>[id,i]));
+  return [...tools].sort((a,b)=>(idx.get(a.id)??999)-(idx.get(b.id)??999)||String(a.title).localeCompare(String(b.title)));
 }
-const TOOL_LOGO_ASSETS = {"moneyRequests": "moneyRequests", "campusCares": "campusCares", "photoPrint": "photoPrint", "coreChampion": "coreChampion", "villageVoice": "villageVoice", "curriculum": "curriculum", "villageForms": "villageForms", "huddle": "huddle", "appCamera": "appCamera", "onboarding": "onboarding", "calendar": "calendar", "permissions": "permissions", "oleKits": "oleKits", "events": "events", "spaces":"spaces", "maps":"maps", "music":"music", "notes":"notes", "links":"links", "weatherWatch":"weatherWatch"};
-function toolLogoAsset(id){const key=TOOL_LOGO_ASSETS[id];return key?`tool-logos/${key}.png`:"";}
+function toolImageSource(id){return getToolConfig(id).imageData||"";}
+
 function renderToolTile(tool, extraClass = "") {
   const t = getToolDisplay(tool);
   const bookmarked = isToolBookmarked(t.id), admin=hasFullDevAccess(state.session), active=isToolActive(t.id);
-  const availability=active?(t.id==="spaces"?"Admin only":"Active"):"Hidden";
+  const availability=active?"Active":"Hidden";
   const rolloutTip=active?`Hide ${t.title} from other users`:`Activate ${t.title} for eligible users`;
   return `<div class="home-tool-wrap ${admin?'vv-admin-tool':''} ${admin&&!active?'vv-tool-rollout-hidden':''} ${extraClass}" draggable="true" data-drag-tool="${t.id}" data-tool-card="${t.id}">
     <button class="tool-tile square-tool-tile" data-tool="${t.id}" type="button">
-      ${t.imageData ? `<img class="tool-tile-image" src="${escapeHtml(t.imageData)}" alt="${escapeHtml(t.title)}" />` : toolLogoAsset(t.id) ? `<img class="tool-tile-image vv-fresh-tool-icon" src="${toolLogoAsset(t.id)}" alt="" loading="lazy" />` : `<div class="tool-icon">${t.icon}</div>`}
+      ${t.imageData ? `<img class="tool-tile-image" src="${escapeHtml(t.imageData)}" alt="${escapeHtml(t.title)}" loading="lazy" />` : `<div class="tool-icon">${t.icon}</div>`}
       <h3>${escapeHtml(t.title)}</h3>
     </button>
-    ${admin?`<button class="mini-icon-button vv-home-rollout ${active?'is-active':'is-hidden'}" type="button" data-toggle-tool-active="${escapeHtml(t.id)}" aria-label="${escapeHtml(availability+': '+rolloutTip)}" aria-pressed="${active}" title="${escapeHtml(t.id==='spaces'?'Locations & Spaces remains restricted to administrators. '+rolloutTip:rolloutTip)}" ${appToolsReady&& !toolRolloutPending.has(t.id)?'':'disabled'}><span class="vv-rollout-dot" aria-hidden="true"></span>${toolRolloutPending.has(t.id)?'Saving…':appToolsReady?availability:appToolsError?'Unavailable':'Checking…'}</button>`:''}
+    ${admin?`<button class="mini-icon-button vv-home-rollout ${active?'is-active':'is-hidden'}" type="button" data-toggle-tool-active="${escapeHtml(t.id)}" aria-label="${escapeHtml(availability+': '+rolloutTip)}" aria-pressed="${active}" title="${escapeHtml(rolloutTip)}" ${appToolsReady&& !toolRolloutPending.has(t.id)?'':'disabled'}><span class="vv-rollout-dot" aria-hidden="true"></span>${toolRolloutPending.has(t.id)?'Saving…':appToolsReady?availability:appToolsError?'Unavailable':'Checking…'}</button>`:''}
     <div class="tool-tile-controls">
       ${t.id === "campusCares" ? `<button class="mini-icon-button" type="button" title="Tool settings" aria-label="Campus Cares settings" data-campus-open-menu>⋯</button>` : ""}
       <button class="mini-icon-button" type="button" title="${bookmarked ? "Unpin" : "Pin to sidebar"}" aria-label="${bookmarked ? "Unpin" : "Pin to sidebar"} ${escapeHtml(t.title)}" data-bookmark-tool="${t.id}">${bookmarked ? "★" : "☆"}</button>
@@ -344,7 +343,7 @@ function renderToolTile(tool, extraClass = "") {
 }
 function rolloutNotificationVisible(n) {
   const key=n?.toolKey||n?.tool;
-  return !key||hasFullDevAccess(state.session)||(appToolsKnown&&isToolActive(key));
+  return !key||hasFullDevAccess(state.session)||(appToolsKnown&&(TOOL_BY_ID.has(key)?canOpenTool(state.session,key):isToolActive(key)));
 }
 function getUnreadNotificationCount() { return state.notifications.filter(rolloutNotificationVisible).filter(n => !notificationRead(n)).length; }
 function notificationRead(n){return n.readBy?.includes(state.session?.uid) || (!n.readBy && n.read === true);}
@@ -409,6 +408,7 @@ function renderRosterSection(title, users, emptyText = "No users found.") {
 }
 
 const PERMISSION_TOOLS = [
+  ...TOOL_CATALOG.filter(t=>["maps","spaces","music","notes"].includes(t.id)).map(t=>({key:t.id,name:t.title,permissions:[]})),
   { key: "links", name: "Links", permissions: [{key:"use",label:"Use Links",description:"Save personal links, share with the campus, and send links to coworkers."}] },
   { key: "events", name: "Events", permissions: [
     {key:"view",label:"View Events",description:"Browse event tiles and read planning and history records for assigned campuses."},
@@ -587,7 +587,6 @@ let state = {
   villageVoiceSelectedMonth: String(new Date().getMonth() + 1).padStart(2, "0"),
   expandedVillageVoiceEditorId: "",
   editingImportantDateId: "",
-  homeToolSearch: "",
   toolAdminTab: "moneyRequests",
   selectedMoneyApprovalIds: [],
   selectedSchoolId: "",
@@ -923,6 +922,7 @@ async function refreshAdminData({ maxAgeMs = 0 } = {}) {
       loadCertificates(), loadAppSettings(), loadAppTools(), watchNotifications(),
       loadVillageVoiceDraft(), loadPrintableDrafts(), loadIllnessNoticeTemplates()
     ]);
+    await initializeMissingToolSettings();
     adminDataLoadedAt = Date.now();
   })();
   try { return await adminDataLoadPromise; }
@@ -933,6 +933,7 @@ async function refreshAdminData({ maxAgeMs = 0 } = {}) {
 async function refreshSessionData() {
   adminDataLoadedAt=0;
   await Promise.all([loadSchools(),loadAllUsers(),loadPositions(),loadRoles(),loadImportantDates(),loadWeeklyThemes(),loadCertificates(),loadAppSettings(),loadAppTools(),watchNotifications()]);
+  await initializeMissingToolSettings();
   state.roster=state.users.filter(u=>getUserSchoolIds(u).includes(state.selectedSchoolId));
 }
 let sharedSpaceRows=[];
@@ -1409,13 +1410,13 @@ async function saveBrandingSettings(form) {
 // Shared rollout configuration: one Firestore subscription per signed-in user.
 let appToolsUnsubscribe=null, appToolsUid=null, appToolsPromise=null, appToolsReady=false, appToolsKnown=false, appToolsError=false, appToolsGeneration=0, appToolsResolve=null;
 const toolRolloutPending=new Set(), toolImageDrafts=new Map();
-function stopAppTools(){appToolsGeneration++;appToolsResolve?.();appToolsResolve=null;appToolsUnsubscribe?.();appToolsUnsubscribe=null;appToolsUid=null;appToolsPromise=null;appToolsReady=false;appToolsKnown=false;appToolsError=false;toolRolloutPending.clear();toolImageDrafts.clear();state.appTools=[];}
-function rolloutSignature(rows){return JSON.stringify([...rows].map(r=>[r.key||r.id,r.active!==false,r.name||"",r.description||"",r.imageData||""]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));}
+let toolSeedPromise=null,toolSeedError="";
+function stopAppTools(){appToolsGeneration++;appToolsResolve?.();appToolsResolve=null;appToolsUnsubscribe?.();appToolsUnsubscribe=null;appToolsUid=null;appToolsPromise=null;appToolsReady=false;appToolsKnown=false;appToolsError=false;toolSeedError="";toolRolloutPending.clear();toolImageDrafts.clear();state.appTools=[];}
+function rolloutSignature(rows){return JSON.stringify([...rows].map(r=>[r.key||r.id,r.active!==false,r.name||"",r.description||"",r.imageData||"",r.accessRoles??null,r.artworkConfigured===true]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));}
 function syncRolloutUI(){
   if(!state.session)return;
   if(state.currentView==="home"&&!state.modal){
-    const search=document.querySelector("[data-home-tool-search]"),focus=search&&document.activeElement===search,pos=focus?search.selectionStart:null;
-    renderHome();if(focus){const next=document.querySelector("[data-home-tool-search]");next?.focus();if(pos!==null)next?.setSelectionRange(pos,pos);}
+    renderHome();refreshHiddenToolsDialog();
   }else if(!hasFullDevAccess(state.session)){
     // Avoid remounting an active editor and losing work. Remove disabled navigation
     // immediately; subsequent navigation is checked against the live config.
@@ -1446,16 +1447,47 @@ async function loadAppTools({retry=false}={}){
       appToolsReady=true;appToolsKnown=true;appToolsError=false;clearTimeout(timer);
       const changed=before!==rolloutSignature(state.appTools)||wasReady!==appToolsReady||wasError;
       done();if(changed&&document.querySelector(".vv-app-layout"))syncRolloutUI();
+      if(hasFullDevAccess(state.session))void initializeMissingToolSettings();
     },err=>{clearTimeout(timer);error(err);});
   }catch(err){clearTimeout(timer);error(err);}
   return appToolsPromise;
 }
-function mergeToolConfig(key,data){const i=state.appTools.findIndex(t=>(t.key||t.id)===key);const value={...getToolConfig(key),id:key,key,...data};if(i>=0)state.appTools[i]=value;else state.appTools.push(value);}
+function mergeToolConfig(key,data){let i=state.appTools.findIndex(t=>t.id===key);if(i<0)i=state.appTools.findIndex(t=>(t.key||t.id)===key);const value={...getToolConfig(key),id:key,key,...data};if(i>=0)state.appTools[i]=value;else state.appTools.push(value);}
+async function initializeMissingToolSettings(){
+  if(!hasFullDevAccess(state.session)||!appToolsReady)return;
+  if(toolSeedPromise)return toolSeedPromise;
+  const all=[...TOOL_CATALOG,...EXTRA_TOOL_DEFAULTS],missing=all.filter(t=>Object.keys(missingToolDefaults(t,getToolConfig(t.id))).length);
+  if(!missing.length){toolSeedError="";return;}
+  const uid=state.session.uid;
+  toolSeedPromise=(async()=>{
+    try{
+      const patches=await runTransaction(db,async tx=>{
+        const refs=missing.map(t=>doc(db,"appTools",t.id));
+        const snaps=await Promise.all(refs.map(ref=>tx.get(ref)));
+        const writes=[];
+        missing.forEach((tool,i)=>{
+          const legacy=getToolConfig(tool.id),base=snaps[i].exists()?snaps[i].data():legacy;
+          const patch=missingToolDefaults(tool,base);
+          if(!snaps[i].exists()&&legacy.id&&legacy.id!==tool.id){for(const field of ["name","description","active","imageData","artworkConfigured","accessRoles"])if(Object.hasOwn(legacy,field)&&!Object.hasOwn(patch,field))patch[field]=legacy[field];}
+          if(Object.keys(patch).length){tx.set(refs[i],{key:tool.id,...patch,updatedAt:serverTimestamp()},{merge:true});writes.push([tool.id,patch]);}
+        });
+        return writes;
+      });
+      if(state.session?.uid!==uid)return;
+      patches.forEach(([id,patch])=>mergeToolConfig(id,patch));
+      toolSeedError="";
+    }catch(err){
+      if(state.session?.uid===uid)toolSeedError="Could not initialize missing tool settings. Check Firebase permissions and retry.";
+      console.warn("Tool settings initialization failed",err);if(state.session?.uid===uid&&state.currentView==="home"&&document.querySelector(".vv-app-layout"))syncRolloutUI();
+    }finally{toolSeedPromise=null;}
+  })();
+  return toolSeedPromise;
+}
 async function toggleToolRollout(key){
   if(!hasFullDevAccess(state.session))throw Error("Only a system administrator can change rollout visibility.");
   if(!appToolsReady)throw Error("Tool visibility is unavailable. Retry or refresh first.");
   if(toolRolloutPending.has(key))return;
-  const tool=getAvailableTools(state.session).find(t=>t.id===key)||PERMISSION_TOOLS.find(t=>t.key===key);
+  const tool=TOOL_BY_ID.get(key);
   if(!tool)throw Error("Unknown tool.");
   const uid=state.session.uid,active=!isToolActive(key);toolRolloutPending.add(key);
   try{await setDoc(doc(db,"appTools",key),{key,active,updatedAt:serverTimestamp()},{merge:true});
@@ -1681,6 +1713,7 @@ async function loginUser(user, credential, stayLoggedIn = false) {
 
 
 async function logout() {
+  closeHiddenToolsDialog();setFavoriteMode(false);
   villageForms.clearCache();
   stopNotifications(); stopAppTools(); musicTool.close(); notesTool.close(); linksTool.close(); huddle.stopWatch(); weatherUnsubscribe?.(); weatherUnsubscribe=null; weatherRecord=null; weatherSelectedSchool=""; adminDataLoadedAt=0; state.curriculumLoadedAt=0;
   await signOut(auth).catch(() => {});
@@ -1962,62 +1995,43 @@ function hasToolPermission(user, toolKey, permissionKey) {
   return requiredPositions.includes(user.teamPosition);
 }
 
-function getAvailableTools(user) {
+// Explicit access is stored in appTools.accessRoles (stable Firestore role IDs).
+// Null/absent preserves the pre-v325 behavior until the administrator configures it.
+function legacyToolAllowed(user,key){
+  const viewed=getPermissionUser(user),roles=getUserRoleKeys(viewed),team=user?.accountType!=="family";
+  const perm=(...parts)=>parts.some(part=>hasToolPermission(user,key,part));
+  const common=roles.some(r=>["teacher","mentor","leader","owner","admin","systemadmin","dev"].includes(r));
+  switch(key){
+    case "maps":case "music":case "notes":case "links":case "villageForms":case "huddle":case "weatherWatch":return team;
+    case "spaces":return canUseSystemAdmin(user);
+    case "events":return team&&(perm("view","manage")||(roles.some(r=>["leader","owner","admin","systemadmin"].includes(r))&&!state.roles.some(role=>roles.includes(normalizeRoleKey(role.key||role.name))&&role.permissions?.events)));
+    case "moneyRequests":return perm("submit","approvePending","processApproved");
+    case "campusCares":return perm("submit","assigned","viewAll","manage");
+    case "appCamera":case "photoPrint":return perm("use")||common;
+    case "coreChampion":return perm("vote","manage")||roles.includes("teacher")||roles.includes("mentor");
+    case "villageVoice":return perm("editFlyer");
+    case "curriculum":return perm("viewThemes","viewOle","submitFeedback")||common;
+    default:return false;
+  }
+}
+function roleIdsForToolUser(user){
+  const viewed=getPermissionUser(user);
+  const keys=new Set([viewed?.role,...(Array.isArray(viewed?.roles)?viewed.roles:[]),...(Array.isArray(viewed?.roleKeys)?viewed.roleKeys:[])].filter(Boolean).map(normalizeRoleKey));
+  return state.roles.filter(r=>[r.id,r.key,r.name].some(v=>keys.has(normalizeRoleKey(v)))).map(r=>r.id);
+}
+function hasConfiguredToolAccess(user,key){
+  const allow=getToolConfig(key).accessRoles;
+  if(!Array.isArray(allow))return legacyToolAllowed(user,key);
+  // Staff workspace tools with school/private account boundaries must not be
+  // made available to family-portal sessions via the home visibility setting.
+  if(user?.accountType==="family")return false;
+  return roleIdsForToolUser(user).some(id=>allow.includes(id));
+}
+function getAvailableTools(user){
   if(!user)return [];
-  if(!hasFullDevAccess(user)&&!appToolsKnown)return [];
-  const tools = [];
-  if(user?.accountType!=="family") tools.push({id:"maps",title:"Map Creator",icon:"▦",desc:"Space maps and version history."});
-  if(canUseSystemAdmin(user)) tools.push({id:"spaces",title:"Locations & Spaces",icon:"⌂",desc:"Manage classroom and space records."});
-  if(user?.accountType!=="family") tools.push({id:"music",title:"Music",icon:"♫",desc:"Upload audio, build playlists and listen."});
-  if(user?.accountType!=="family") tools.push({id:"notes",title:"Notes",icon:"📓",desc:"Create notes, dynamic logs and shareable reports."});
-  if(user?.accountType!=="family") tools.push({id:"links",title:"Links",icon:"🔗",desc:"Save, share, and send useful school links."});
-  if(user?.accountType!=="family") tools.push({id:"villageForms",title:"Village Forms",icon:"📝",desc:"Build forms, use templates and collect responses."});
-  if(user?.accountType!=="family") tools.push({id:"huddle",title:"The Huddle",icon:"💬",desc:"Collaborate, propose solutions and assign approved tasks."});
-  if (user?.accountType !== "family") tools.push({id:"weatherWatch",title:"Weather Watch",icon:"☀",desc:"Campus outdoor-play status, latest conditions and leader refresh."});
-
-  if (user?.accountType !== "family" && (hasToolPermission(user,"events","view") || hasToolPermission(user,"events","manage") || hasFullDevAccess(user) || (getUserRoleKeys(user).some(r=>["leader","owner","admin","systemadmin"].includes(r)) && !state.roles.some(role=>getUserRoleKeys(user).includes(normalizeRoleKey(role.key||role.name)) && role.permissions?.events)))) tools.push({id:"events",title:"Events",icon:"📅",desc:"School event planning and historical records."});
-  const canSubmitMoney = hasToolPermission(user, "moneyRequests", "submit");
-  const canApproveMoney = hasToolPermission(user, "moneyRequests", "approvePending");
-  const canProcessMoney = hasToolPermission(user, "moneyRequests", "processApproved");
-  const canEditVillageVoice = hasToolPermission(user, "villageVoice", "editFlyer");
-  const canUseCampusCares = hasToolPermission(user, "campusCares", "submit") || hasToolPermission(user, "campusCares", "assigned") || hasToolPermission(user, "campusCares", "viewAll") || hasToolPermission(user, "campusCares", "manage");
-  const canUsePhotoPrint = hasToolPermission(user, "photoPrint", "use") || hasFullDevAccess(user) || getUserRoleKeys(user).some(r => ["teacher", "mentor", "leader", "admin", "owner", "systemAdmin"].includes(r));
-
-  if (canSubmitMoney || canApproveMoney || canProcessMoney || hasFullDevAccess(user)) {
-    tools.push({
-      id: "moneyRequests",
-      title: "Money Requests",
-      icon: "$",
-      desc: "Submit, review, or process money requests based on your role permissions."
-    });
-  }
-
-  if (canUseCampusCares || hasFullDevAccess(user)) {
-    tools.push({ id: "campusCares", title: "Campus Cares", icon: "C", desc: "Submit, track, assign, and complete campus care tasks." });
-  }
-
-  if (hasToolPermission(user,"appCamera","use") || hasFullDevAccess(user) || getUserRoleKeys(user).some(r=>["teacher","mentor","leader","owner","admin","systemAdmin"].includes(r))) {
-    tools.push({ id:"appCamera", title:"App Camera", icon:"📸", desc:"Capture, organize, and reuse school photos." });
-  }
-  if (canUsePhotoPrint) {
-    tools.push({ id: "photoPrint", title: "Photo Print and Edit", icon: "📷", desc: "Arrange classroom photos on standard copy paper, then print or save as PDF." });
-  }
-
-  if (hasToolPermission(user, "coreChampion", "vote") || hasToolPermission(user, "coreChampion", "manage") || hasFullDevAccess(user) || getUserRoleKeys(user).includes("teacher") || getUserRoleKeys(user).includes("mentor")) {
-    tools.push({ id: "coreChampion", title: "Core Count Champion", icon: "★", desc: "Nominate and vote for the monthly Core Counts Champion." });
-  }
-
-  if (canEditVillageVoice || hasFullDevAccess(user)) {
-    tools.push({
-      id: "villageVoice",
-      title: "Printables",
-      icon: "P",
-      desc: "Create and export school printables like Village Voice, teacher bios, door reminders, and illness notices."
-    });
-  }
-
-  if (hasToolPermission(user, "curriculum", "viewThemes") || hasToolPermission(user, "curriculum", "viewOle") || hasToolPermission(user, "curriculum", "submitFeedback") || hasFullDevAccess(user) || getUserRoleKeys(user).some(r => ["teacher","mentor","leader","owner","admin","systemAdmin"].includes(r))) tools.push({ id: "curriculum", title: "Curriculum", icon: "📚", desc: "Weekly themes, OLE kits, feedback, and printables." });
-  return tools.filter(tool => hasFullDevAccess(user) || isToolActive(tool.id));
+  if(hasFullDevAccess(user))return [...TOOL_CATALOG];
+  if(!appToolsKnown)return [];
+  return TOOL_CATALOG.filter(t=>isToolActive(t.id)&&hasConfiguredToolAccess(user,t.id));
 }
 
 function calculateBudgetFormula(formula, enrollment) {
@@ -2410,9 +2424,9 @@ function pageShell(content) {
     ["systemAdmin", "⚙", "System admin", canUseSystemAdmin(state.session)]
   ];
   const pageTitles = { profile: "My profile", events: "Events", curriculum: "Curriculum", home: "Home", leadership: "Leadership", ownersPanel: "Owners", systemAdmin: "System admin" };
-  const currentTitle = pageTitles[state.currentView] || "Workspace";
+  const currentTitle = TOOL_BY_ID.has(state.currentView)?getToolDisplay(TOOL_BY_ID.get(state.currentView)).title:(pageTitles[state.currentView] || "Workspace");
   const pinnedTools = getAvailableTools(state.session).filter(t => t.id !== "weatherWatch" && isToolBookmarked(t.id));
-  const pinnedHtml = pinnedTools.map(t => `<button type="button" class="vv-nav-link ${state.currentView === t.id ? 'is-current' : ''}" data-tool="${escapeHtml(t.id)}"><span class="vv-nav-icon">${toolLogoAsset(t.id) ? `<img src="${toolLogoAsset(t.id)}" alt="" class="vv-nav-tool-logo" />` : t.icon}</span><span>${escapeHtml(getToolDisplay(t).title)}</span></button>`).join('');
+  const pinnedHtml = pinnedTools.map(t => `<button type="button" class="vv-nav-link ${state.currentView === t.id ? 'is-current' : ''}" data-tool="${escapeHtml(t.id)}"><span class="vv-nav-icon">${toolImageSource(t.id) ? `<img src="${escapeHtml(toolImageSource(t.id))}" alt="" class="vv-nav-tool-logo" />` : t.icon}</span><span>${escapeHtml(getToolDisplay(t).title)}</span></button>`).join('');
   const navHtml = navigation.filter(item => item[3]).map(([action, icon, label]) =>
     `<button type="button" class="vv-nav-link ${state.currentView === action ? "is-current" : ""}" data-action="${action}" ${state.currentView === action ? 'aria-current="page"' : ""}><span class="vv-nav-icon" aria-hidden="true">${icon}</span><span>${label}</span></button>`
   ).join("");
@@ -2433,6 +2447,7 @@ function pageShell(content) {
           <div class="topbar-inner">
             <div class="vv-page-heading"><span class="vv-mobile-brand">Village Vibes <span>·</span> </span><strong>${escapeHtml(currentTitle)}</strong>${state.session?.accountType!=="family"?renderWeatherHeader():""}</div>
             <div class="vv-top-actions">
+              ${TOOL_BY_ID.has(state.currentView)?favoriteModeButton():""}
               <button class="notification-button vv-icon-button" type="button" data-toggle-notifications aria-label="Notifications" title="Notifications">🔔${getUnreadNotificationCount() ? `<span>${getUnreadNotificationCount()}</span>` : ""}</button>
               <button class="user-pill clickable-user-pill vv-account-button" type="button" data-open-self-profile title="My profile">${uAvatarForShell(state.session)}<span class="vv-account-name">${escapeHtml(makeDisplayName(state.session))}</span></button>
             </div>
@@ -2562,7 +2577,33 @@ document.addEventListener('pointerdown',event=>{
   if(event.target.closest('.vv-shortcut-folder'))return;
   document.querySelectorAll('.vv-shortcut-folder[open]').forEach(folder=>folder.open=false);
 });
-function updateShortcutBar(){const host=document.querySelector('.vv-shortcut-bar');if(host){const wrapper=document.createElement('div');wrapper.innerHTML=renderShortcutBar(getAvailableTools(state.session));host.replaceWith(wrapper.firstElementChild);}}
+function updateShortcutBar(){const host=document.querySelector('.vv-shortcut-bar');if(host){
+  const open=new Set([...host.querySelectorAll(".vv-shortcut-folder[open]")].map(el=>el.parentElement.dataset.shortcutFolderDrag));
+  const wrapper=document.createElement('div');wrapper.innerHTML=renderShortcutBar(getAvailableTools(state.session));host.replaceWith(wrapper.firstElementChild);
+  document.querySelectorAll(".vv-shortcut-folder").forEach(el=>{if(open.has(el.parentElement.dataset.shortcutFolderDrag))el.open=true;});scheduleShortcutPosition();
+}}
+function placeShortcutPopup(anchor,panel){
+  if(!anchor||!panel)return;
+  const gap=6,margin=8,vw=document.documentElement.clientWidth,vh=document.documentElement.clientHeight;
+  panel.style.setProperty("--vv-popup-max-h",Math.max(40,vh-2*margin)+"px");
+  panel.style.setProperty("--vv-popup-x",margin+"px");panel.style.setProperty("--vv-popup-y",margin+"px");
+  const r=anchor.getBoundingClientRect(),w=Math.min(panel.getBoundingClientRect().width,vw-2*margin);
+  const natural=Math.min(panel.scrollHeight+2,vh-2*margin),below=vh-margin-r.bottom-gap,above=r.top-margin-gap;
+  const upward=below<natural&&above>below,available=Math.max(40,upward?above:below),height=Math.min(natural,available);
+  const desiredX=r.left+w>vw-margin?r.right-w:r.left;
+  const x=Math.max(margin,Math.min(desiredX,vw-margin-w));
+  const y=Math.max(margin,Math.min(upward?r.top-gap-height:r.bottom+gap,vh-margin-height));
+  panel.style.setProperty("--vv-popup-x",x+"px");panel.style.setProperty("--vv-popup-y",y+"px");panel.style.setProperty("--vv-popup-max-h",height+"px");
+}
+let shortcutPositionFrame=0;
+function scheduleShortcutPosition(){if(shortcutPositionFrame)return;shortcutPositionFrame=requestAnimationFrame(()=>{shortcutPositionFrame=0;
+  document.querySelectorAll(".vv-shortcut-folder[open]").forEach(folder=>placeShortcutPopup(folder.querySelector("summary"),folder.querySelector(".vv-shortcut-dropdown")));
+  document.querySelectorAll(".vv-shortcut-menu,.vv-shortcut-move").forEach(panel=>placeShortcutPopup(panel.parentElement.querySelector("[data-edit-shortcut]")||panel.parentElement,panel));
+});}
+document.addEventListener("toggle",e=>{if(e.target.matches?.(".vv-shortcut-folder"))scheduleShortcutPosition();},true);
+window.addEventListener("resize",scheduleShortcutPosition);
+window.addEventListener("scroll",()=>{if(document.querySelector(".vv-shortcut-folder[open],.vv-shortcut-menu,.vv-shortcut-move"))scheduleShortcutPosition();},true);
+
 function moveShortcut(id,folderId,beforeId=null){const prefs=getToolPrefs();const arr=prefs.shortcuts||[];const from=arr.findIndex(x=>x.id===id);if(from<0)return;const [item]=arr.splice(from,1);item.folderId=folderId;const to=beforeId?arr.findIndex(x=>x.id===beforeId):-1;arr.splice(to<0?arr.length:to,0,item);prefs.shortcuts=arr;saveToolPrefs(prefs);}
 function renameShortcut(id,name){const prefs=getToolPrefs();const item=(prefs.shortcuts||[]).find(x=>x.id===id);if(!item||!name.trim())return;item.label=name.trim().slice(0,80);saveToolPrefs(prefs);}
 function isTabShortcutSaved(toolId, tabId) {
@@ -2572,11 +2613,12 @@ function addTabShortcut(toolId, tabId, label) {
   if(!toolId || !tabId)return;
   const prefs=getToolPrefs();prefs.shortcuts=prefs.shortcuts||[];
   const exists=prefs.shortcuts.find(s=>s.toolId===toolId&&s.tabId===tabId);
-  if(exists){prefs.shortcuts=prefs.shortcuts.filter(s=>s!==exists);saveToolPrefs(prefs);showToast("Shortcut removed.");return;}
+  if(exists){prefs.shortcuts=prefs.shortcuts.filter(s=>s!==exists);saveToolPrefs(prefs);favoriteFeedback("Shortcut removed.");return;}
   prefs.shortcuts.push({id:crypto.randomUUID(),toolId,tabId,label:label.trim(),folderId:""});
-  saveToolPrefs(prefs);showToast("Tab shortcut added to Home.");
+  saveToolPrefs(prefs);favoriteFeedback("Tab shortcut added to Home.");
 }
 function shortcutTabMarkup(toolId,tabId,label) {
+  if(!favoriteMode)return `<button type="button" data-campus-tab="${escapeHtml(tabId)}">${escapeHtml(label)}</button>`;
   const saved=isTabShortcutSaved(toolId,tabId);
   return `<span class="vv-shortcut-tab"><button type="button" class="vv-shortcut-tab-link" data-campus-tab="${escapeHtml(tabId)}">${escapeHtml(label)}</button><button type="button" class="vv-shortcut-tab-star ${saved?'is-saved':''}" title="${saved?'Remove shortcut':'Shortcut this tab'}" aria-label="${saved?'Remove shortcut for':'Add shortcut for'} ${escapeHtml(label)}" aria-pressed="${saved}" data-tab-shortcut="${escapeHtml(toolId)}" data-tab-shortcut-id="${escapeHtml(tabId)}" data-tab-shortcut-label="${escapeHtml(label)}">${saved?'★':'☆'}</button></span>`;
 }
@@ -2586,12 +2628,10 @@ function renderHome() {
   if (state.modal && ["login", "adminPasswordLogin"].includes(state.modal.type)) state.modal = null;
 
   const admin=hasFullDevAccess(state.session);
-  const allTools = orderToolsForHome(getAvailableTools(state.session).filter(t=>admin||t.id!=="weatherWatch").map(getToolDisplay));
-  const prefs = getToolPrefs();
-  const search = String(state.homeToolSearch || "").trim().toLowerCase();
-  const visibleTools = admin ? allTools.filter(t=>!search||`${t.title} ${t.desc}`.toLowerCase().includes(search)) : allTools.filter(t => !(prefs.hidden || []).includes(t.id));
-  const hiddenTools = admin ? [] : allTools.filter(t => (prefs.hidden || []).includes(t.id));
-  const searchedHidden = search ? hiddenTools.filter(t => `${t.title} ${t.desc}`.toLowerCase().includes(search)) : hiddenTools;
+  const allTools=orderToolsForHome(getAvailableTools(state.session).filter(t=>admin||t.id!=="weatherWatch").map(getToolDisplay));
+  const prefs=getToolPrefs();
+  const visibleTools=admin?allTools:allTools.filter(t=>!(prefs.hidden||[]).includes(t.id));
+  const hiddenCount=homeHiddenTools().length;
 
   $app.innerHTML = pageShell(`
     <section class="grid">
@@ -2604,13 +2644,12 @@ function renderHome() {
 
       <div class="tool-home-actions ${admin?'vv-admin-tool-actions':''}">
         ${!admin&&!appToolsKnown?`<div class="vv-rollout-legend"><small>${appToolsError?'Tool availability could not be verified.':'Checking tool availability…'} ${appToolsError?'<button type="button" class="secondary small" data-retry-tool-config>Retry</button>':''}</small></div>`:""}
-        ${admin?`<div class="vv-rollout-legend"><strong>Tool visibility</strong><span>${allTools.filter(t=>isToolActive(t.id)).length} active · ${allTools.filter(t=>!isToolActive(t.id)).length} hidden</span><small>Active tools follow existing role permissions. Hidden tools are visible only to system admins.</small>${appToolsError?`<small class="vv-rollout-error">Visibility could not be verified. <button type="button" class="secondary small" data-retry-tool-config>Retry</button></small>`:""}</div>`:""}
-        <input placeholder="${admin?'Search all tools…':'Search hidden tools...'}" aria-label="${admin?'Search all tools':'Search hidden tools'}" data-home-tool-search value="${escapeHtml(state.homeToolSearch || "")}" />
+        ${admin?`<div class="vv-rollout-legend"><strong>Tool visibility</strong><span>${allTools.filter(t=>isToolActive(t.id)).length} active · ${allTools.filter(t=>!isToolActive(t.id)).length} hidden</span><small>Active tools follow role access settings.</small>${appToolsError?`<small class="vv-rollout-error">Visibility could not be verified. <button type="button" class="secondary small" data-retry-tool-config>Retry</button></small>`:""}${toolSeedError?`<small class="vv-rollout-error">${escapeHtml(toolSeedError)} <button type="button" data-seed-tool-settings class="secondary small">Retry setup</button></small>`:""}</div>`:""}
+        <button type="button" class="secondary vv-hidden-tools-button" data-open-hidden-tools>Hidden tools <span>${hiddenCount}</span></button>
       </div>
-      ${hiddenTools.length ? `<details class="card slim-card"><summary><strong>Hidden tools (${hiddenTools.length})</strong></summary><div class="vv-hidden-tool-list">${searchedHidden.map(t => `<div class="vv-hidden-tool-row"><div><strong>${escapeHtml(t.title)}</strong><p class="helper">${escapeHtml(t.desc || "Open this tool from the dashboard.")}</p></div><button class="secondary small" data-restore-tool="${escapeHtml(t.id)}" type="button">Restore</button></div>`).join("") || `<p class="helper">No matching hidden tools.</p>`}</div></details>` : ""}
 
       <div class="tool-grid square-grid" data-tool-drop-zone>
-        ${visibleTools.length ? visibleTools.map(t => renderToolTile(t)).join("") : `<div class="empty grid-empty">${admin&&search?"No matching tools.":!admin&&!appToolsKnown?"Tools will appear once their availability has been verified.":"No tools are enabled for your role yet. Ask a system admin to enable a tool permission for your role."}</div>`}
+        ${visibleTools.length ? visibleTools.map(t => renderToolTile(t)).join("") : `<div class="empty grid-empty">${!admin&&!appToolsKnown?"Tools will appear once their availability has been verified.":"No tools are enabled for your role yet. Ask a system admin to enable a tool permission for your role."}</div>`}
       </div>
     </section>
     ${state.modal ? renderModal() : ""}
@@ -2620,6 +2659,41 @@ function renderHome() {
   `);
 }
 
+function homeHiddenTools(){
+  const admin=hasFullDevAccess(state.session),prefs=getToolPrefs();
+  return orderToolsForHome(getAvailableTools(state.session).filter(t=>admin?!isToolActive(t.id):(prefs.hidden||[]).includes(t.id)&&t.id!=="weatherWatch").map(getToolDisplay));
+}
+let hiddenToolsDialog=null;
+function filterHiddenToolsDialog(){
+  if(!hiddenToolsDialog)return;
+  const term=hiddenToolsDialog.querySelector("[data-hidden-tools-search]").value.trim().toLowerCase();
+  let visible=0;
+  hiddenToolsDialog.querySelectorAll("[data-hidden-tool-row]").forEach(row=>{row.hidden=!row.dataset.search.includes(term);if(!row.hidden)visible++;});
+  hiddenToolsDialog.querySelector("[data-hidden-tools-empty]").hidden=visible>0;
+}
+function refreshHiddenToolsDialog(){
+  if(!hiddenToolsDialog?.open)return;
+  const admin=hasFullDevAccess(state.session);
+  const list=hiddenToolsDialog.querySelector("[data-hidden-tools-list]");
+  list.innerHTML=homeHiddenTools().map(t=>`<div class="vv-hidden-tool-row" data-hidden-tool-row data-search="${escapeHtml((t.title+" "+t.desc).toLowerCase())}">${t.imageData?`<img src="${escapeHtml(t.imageData)}" alt="" loading="lazy">`:`<span class="vv-hidden-row-icon">${t.icon}</span>`}<div><strong>${escapeHtml(t.title)}</strong><p class="helper">${escapeHtml(t.desc||"")}</p></div><button type="button" class="secondary small" data-dialog-tool="${escapeHtml(t.id)}" ${admin&&!appToolsReady?"disabled":""}>${admin?"Activate":"Restore"}</button></div>`).join("");
+  filterHiddenToolsDialog();
+}
+function closeHiddenToolsDialog(){hiddenToolsDialog?.close();}
+function openHiddenToolsDialog(){
+  if(hiddenToolsDialog?.open)return;
+  const dialog=document.createElement("dialog");dialog.className="vv-hidden-tools-dialog";dialog.setAttribute("aria-labelledby","vv-hidden-tools-title");
+  dialog.innerHTML=`<div class="vv-hidden-tools-head"><div><h2 id="vv-hidden-tools-title">Hidden tools</h2><p class="helper">${hasFullDevAccess(state.session)?"Tools currently hidden from other users.":"Tools you have hidden from your home screen."}</p></div><button type="button" class="secondary small" data-close-hidden-tools aria-label="Close">✕</button></div><input type="search" data-hidden-tools-search placeholder="Search hidden tools…" aria-label="Search hidden tools"><div class="vv-hidden-tools-list" data-hidden-tools-list></div><div class="empty" data-hidden-tools-empty>No matching hidden tools.</div><small data-hidden-tools-status role="status"></small>`;
+  document.body.append(dialog);hiddenToolsDialog=dialog;dialog.showModal();refreshHiddenToolsDialog();dialog.querySelector("[data-hidden-tools-search]").focus();
+  dialog.addEventListener("input",e=>{if(e.target.matches("[data-hidden-tools-search]"))filterHiddenToolsDialog();});
+  dialog.addEventListener("close",()=>{if(hiddenToolsDialog===dialog)hiddenToolsDialog=null;dialog.remove();document.querySelector("[data-open-hidden-tools]")?.focus();});
+  dialog.addEventListener("click",async e=>{
+    if(e.target===dialog||e.target.closest("[data-close-hidden-tools]")){dialog.close();return;}
+    const btn=e.target.closest("[data-dialog-tool]");if(!btn)return;const key=btn.dataset.dialogTool;
+    btn.disabled=true;
+    try{if(hasFullDevAccess(state.session)){if(!isToolActive(key))await toggleToolRollout(key);}else if(canOpenTool(state.session,key)){const prefs=getToolPrefs();prefs.hidden=(prefs.hidden||[]).filter(id=>id!==key);saveToolPrefs(prefs);renderHome();}refreshHiddenToolsDialog();}
+    catch(err){dialog.querySelector("[data-hidden-tools-status]").textContent=err.message||"Update failed.";btn.disabled=false;}
+  });
+}
 function todayIso() {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -4481,39 +4555,61 @@ function renderPermissionsTab() {
 }
 
 function renderToolsTab() {
-  const tools = [...PERMISSION_TOOLS,...getAvailableTools(state.session).filter(t=>!PERMISSION_TOOLS.some(p=>p.key===t.id)).map(t=>({key:t.id,name:t.title,permissions:[]}))];
+  const tools = [...TOOL_CATALOG.map(t=>({key:t.id,name:t.title,permissions:PERMISSION_TOOLS.find(p=>p.key===t.id)?.permissions||[]})),...PERMISSION_TOOLS.filter(t=>!TOOL_BY_ID.has(t.key))].sort((a,b)=>(getToolConfig(a.key).name||a.name).localeCompare(getToolConfig(b.key).name||b.name));
   const selected = tools.find(t => t.key === state.expandedPermissionToolKey) || tools[0];
-  if (!state.expandedPermissionToolKey) state.expandedPermissionToolKey = selected.key;
-  const cfg = getToolConfig(selected.key), previewImage=toolImageDrafts.get(selected.key)||cfg.imageData||toolLogoAsset(selected.key);
+  state.expandedPermissionToolKey = selected.key;
+  const cfg=getToolConfig(selected.key),previewImage=toolImageDrafts.has(selected.key)?toolImageDrafts.get(selected.key):cfg.imageData||"",isHomeTool=TOOL_BY_ID.has(selected.key);
   return `<div class="vv-permissions-page">
-    <div class="vv-permissions-intro"><div><h3>Permissions</h3><p class="helper">Choose a tool on the left to manage visibility, appearance, and role access. Inactive tools are hidden from other users; system administrators retain access.</p></div><span class="vv-permissions-count">${tools.filter(t=>isToolActive(t.key)).length} of ${tools.length} active</span></div>
+    <div class="vv-permissions-intro"><div><h3>Permissions</h3><p class="helper">Choose a tool on the left to manage visibility, appearance, and role access. Inactive tools are hidden from other users; system administrators retain access.</p></div><span class="vv-permissions-count">${TOOL_CATALOG.filter(t=>isToolActive(t.id)).length} of ${TOOL_CATALOG.length} home tools active</span></div>
     <div class="vv-permissions-split">
       <aside class="vv-permissions-list">
         <div class="vv-permissions-list-heading">TOOLS <span>${tools.length}</span></div>
         ${tools.map(tool => `<div class="vv-permissions-list-row ${selected.key===tool.key?'selected':''}">
-          <button type="button" class="vv-permissions-select" data-permission-tool-toggle="${tool.key}"><strong>${escapeHtml(getToolConfig(tool.key).name||tool.name)}</strong><small>${tool.permissions.length} permissions</small></button>
-          <button type="button" class="vv-active-toggle ${isToolActive(tool.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${tool.key}" ${appToolsReady&&!toolRolloutPending.has(tool.key)?'':'disabled'} aria-label="${isToolActive(tool.key)?'Deactivate':'Activate'} ${escapeHtml(tool.name)}" title="${isToolActive(tool.key)?'Deactivate':'Activate'} tool">${isToolActive(tool.key)?'Active':'Off'}</button>
+          <button type="button" class="vv-permissions-select" data-permission-tool-toggle="${tool.key}"><strong>${escapeHtml(getToolConfig(tool.key).name||tool.name)}</strong><small>${TOOL_BY_ID.has(tool.key)?"Tool access"+(tool.permissions.length?" · "+tool.permissions.length+" actions":""):"Embedded feature"}</small></button>
+          ${TOOL_BY_ID.has(tool.key)?`<button type="button" class="vv-active-toggle ${isToolActive(tool.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${tool.key}" ${appToolsReady&&!toolRolloutPending.has(tool.key)?'':'disabled'} aria-label="${isToolActive(tool.key)?'Deactivate':'Activate'} ${escapeHtml(tool.name)}" title="${isToolActive(tool.key)?'Deactivate':'Activate'} tool">${isToolActive(tool.key)?'Active':'Off'}</button>`:'<span class="helper">Feature</span>'}
         </div>`).join("")}
       </aside>
       <section class="vv-permissions-detail">
-        <div class="vv-permissions-detail-head"><div><h3>${escapeHtml(cfg.name||selected.name)}</h3><p class="helper">${selected.permissions.length} access controls · ${isToolActive(selected.key)?'Visible to permitted users':'Hidden from other users'}</p></div>
-          <button type="button" class="vv-active-toggle vv-active-toggle-large ${isToolActive(selected.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${selected.key}" ${appToolsReady&&!toolRolloutPending.has(selected.key)?'':'disabled'}>${isToolActive(selected.key)?'● Active':'○ Inactive'}</button></div>
+        <div class="vv-permissions-detail-head"><div><h3>${escapeHtml(cfg.name||selected.name)}</h3><p class="helper">${isHomeTool?(isToolActive(selected.key)?'Visible to permitted users':'Hidden from other users'):"Embedded feature · action permissions"}</p></div>
+          ${isHomeTool?`<button type="button" class="vv-active-toggle vv-active-toggle-large ${isToolActive(selected.key)?'is-active':'is-inactive'}" data-toggle-tool-active="${selected.key}" ${appToolsReady&&!toolRolloutPending.has(selected.key)?'':'disabled'}>${isToolActive(selected.key)?'● Active':'○ Inactive'}</button>`:""}</div>
+        ${toolSeedError?`<div class="vv-rollout-error">${escapeHtml(toolSeedError)} <button type="button" class="secondary small" data-seed-tool-settings>Retry setup</button></div>`:""}
         <form class="tool-config-form" data-tool-config-form="${selected.key}">
           <div class="tool-config-grid">
             <label>Tool Name<input name="toolName" value="${escapeHtml(cfg.name||selected.name)}" /></label>
-            <label>Description<input name="toolDescription" value="${escapeHtml(cfg.description||"")}" /></label>
+            <label>Description<input name="toolDescription" value="${escapeHtml(cfg.description??TOOL_BY_ID.get(selected.key)?.desc??"")}" /></label>
             <label>Tool Image<input name="toolImage" type="file" accept="image/*" data-tool-image-input="${selected.key}" /></label>
-            ${previewImage ? `<img class="tool-config-preview" src="${escapeHtml(previewImage)}" alt="Tool image" />` : `<div class="tool-config-preview empty">No image</div>`}
+            <div class="vv-tool-artwork-field" data-tool-artwork-preview>${toolArtworkPreview(previewImage)}</div>
           </div>
-          <button type="button" class="small" data-save-tool-config="${selected.key}">Save Tool Settings</button>
+          <div class="actions"><button type="button" class="secondary small" data-remove-tool-image="${selected.key}">Remove image</button><button type="button" class="small" data-save-tool-config="${selected.key}" ${appToolsReady?"":"disabled"}>Save Tool Settings</button><small data-tool-artwork-status aria-live="polite"></small></div>
         </form>
-        <div class="vv-permissions-access-head"><h4>Role & Position Access</h4><p class="helper">Grant individual permissions to roles, optionally limited by position.</p></div>
-        ${selected.permissions.length?renderToolPermissionBody(selected):'<p class="helper">This tool uses its existing account and role access rules. The rollout switch does not change those rules.</p>'}
+        ${isHomeTool?renderToolAccessEditor(selected.key):""}
+        ${selected.permissions.length?`<div class="vv-permissions-access-head"><h4>Action permissions</h4><p class="helper">Grant specific actions to roles, optionally limited by position. Tool access above does not grant these actions.</p></div>${renderToolPermissionBody(selected)}`:""}
       </section>
     </div>
   </div>`;
 }
 
+function toolArtworkPreview(src){return src?`<img class="tool-config-preview" src="${escapeHtml(src)}" alt="Tool image" />`:'<div class="tool-config-preview empty">No image</div>';}
+function isCatalogAdminRole(role){return [role.key,role.name].some(v=>["systemadmin","system-admin","system_admin","system admin","dev"].includes(normalizeRoleKey(v)));}
+function defaultRoleHasTool(role,key){
+  const positions=new Set(["",...(state.positions||[]).map(p=>p.name)]);
+  Object.values(role.permissions?.[key]||{}).forEach(p=>(p.positions||[]).forEach(x=>positions.add(x)));
+  return [...positions].some(teamPosition=>legacyToolAllowed({uid:"role-default:"+role.id,role:role.key||role.name,roles:[role.key||role.name],accountType:"team",teamPosition},key));
+}
+function renderToolAccessEditor(key){
+  const saved=getToolConfig(key).accessRoles,custom=Array.isArray(saved),roles=state.roles.filter(r=>!isCatalogAdminRole(r));
+  return `<section class="vv-access-editor" data-tool-access-form="${escapeHtml(key)}"><div class="vv-permissions-access-head"><h4>Who can see and open this tool?</h4><p class="helper">System admins always have access. ${custom?"Custom role access is active.":"Using previous access defaults. Save a role selection to override them."} ${key==="spaces"?"Non-admin access is read-only; editing spaces remains admin-only.":""}</p></div>
+    <div class="vv-role-access-list">${roles.length?roles.map(r=>`<label class="vv-role-access-option"><input type="checkbox" data-tool-access-role value="${escapeHtml(r.id)}" ${(custom?saved.includes(r.id):defaultRoleHasTool(r,key))?"checked":""}><span>${escapeHtml(r.name||r.key)}</span></label>`).join(""):'<p class="helper">No other roles configured.</p>'}</div>
+    <div class="actions"><button type="button" class="secondary small" data-reset-tool-access="${escapeHtml(key)}" ${!custom||!appToolsReady?"disabled":""}>Use previous defaults</button><button type="button" class="small" data-save-tool-access="${escapeHtml(key)}" ${!appToolsReady?"disabled":""}>Save role access</button></div></section>`;
+}
+async function saveToolAccess(key,reset=false){
+  if(!hasFullDevAccess(state.session)||!appToolsReady||!TOOL_BY_ID.has(key))throw Error("System admin access and a verified connection are required.");
+  const form=$app.querySelector(`[data-tool-access-form="${key}"]`);
+  if(!form&&!reset)throw Error("Tool access editor not found.");
+  const accessRoles=reset?null:[...form.querySelectorAll("[data-tool-access-role]:checked")].map(e=>e.value).filter(id=>state.roles.some(r=>r.id===id&&!isCatalogAdminRole(r)));
+  await setDoc(doc(db,"appTools",key),{key,accessRoles,updatedAt:serverTimestamp()},{merge:true});
+  mergeToolConfig(key,{accessRoles});showToast("Tool role access saved.");
+}
 function renderToolPermissionBody(tool) {
   if (!state.roles.length) return `<div class="empty">Add roles first, then come back here to assign tool permissions.</div>`;
   return `<form id="permissionsForm" class="permissions-form"><div class="permission-tool-body">${tool.permissions.map(permission => {
@@ -4532,8 +4628,9 @@ async function saveToolConfig(toolKey) {
   if(!hasFullDevAccess(state.session))throw Error("Only a system administrator can change tool settings.");
   if(!appToolsReady)throw Error("Tool settings are unavailable. Refresh first.");
   const form = $app.querySelector(`[data-tool-config-form="${toolKey}"]`);
-  const existing = getToolConfig(toolKey);
-  const data={key:toolKey,name:form?.toolName?.value?.trim()||PERMISSION_TOOLS.find(t=>t.key===toolKey)?.name||getAvailableTools(state.session).find(t=>t.id===toolKey)?.title||toolKey,description:form?.toolDescription?.value?.trim()||"",imageData:toolImageDrafts.get(toolKey)||existing.imageData||""};
+  if(!form)throw Error("Tool settings editor not found.");
+  const data={key:toolKey,name:form?.querySelector("[name=toolName]")?.value?.trim()||TOOL_BY_ID.get(toolKey)?.title||PERMISSION_TOOLS.find(t=>t.key===toolKey)?.name||toolKey,description:form?.querySelector("[name=toolDescription]")?.value?.trim()||""};
+  if(toolImageDrafts.has(toolKey)){data.imageData=toolImageDrafts.get(toolKey);data.artworkConfigured=true;}
   // Do not write active: a concurrent rollout change must not be undone.
   await setDoc(doc(db,"appTools",toolKey),{...data,updatedAt:serverTimestamp()},{merge:true});
   mergeToolConfig(toolKey,data);toolImageDrafts.delete(toolKey);
@@ -7326,10 +7423,10 @@ async function loadAppGallery() {
 }
 function galleryAlbums(){return ['All',...new Set(['General',...appGalleryCache.categories.map(x=>x.name),...appGalleryCache.items.map(x=>x.album||'General')])].filter((x,i)=>i===0||x!=='All');}
 function galleryOptions(all=false){return galleryAlbums().filter(x=>all||x!=='All').map(x=>`<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');}
-function galleryActions(id='bulk'){return ['delete','download','move','pdf','huddle'].map(k=>`<button type="button" class="small ${k==='delete'?'danger':'secondary'}" data-gallery-action="${k}" data-photo="${escapeHtml(id)}">${({delete:'Delete',download:'Download',move:'Move',pdf:'Generate PDF',huddle:'Open a Huddle'})[k]}</button>`).join('');}
+function galleryActions(id='bulk'){return ['delete','download','move','pdf','huddle'].filter(k=>k!=='huddle'||canOpenTool(state.session,"huddle")).map(k=>`<button type="button" class="small ${k==='delete'?'danger':'secondary'}" data-gallery-action="${k}" data-photo="${escapeHtml(id)}">${({delete:'Delete',download:'Download',move:'Move',pdf:'Generate PDF',huddle:'Open a Huddle'})[k]}</button>`).join('');}
 function galleryDialog(title,body,handler){const d=document.createElement('dialog');d.className='vv-camera-dialog';d.innerHTML=`<form><h3>${escapeHtml(title)}</h3>${body}<div class="actions"><button type="submit">Continue</button><button type="button" class="secondary" data-close>Cancel</button></div><p role="status"></p></form>`;document.body.append(d);d.addEventListener('close',()=>d.remove());d.querySelector('[data-close]').onclick=()=>d.close();d.querySelector('form').onsubmit=async ev=>{ev.preventDefault();ev.stopPropagation();const btn=d.querySelector('[type=submit]');btn.disabled=true;try{await handler(new FormData(ev.target));d.close();}catch(e){d.querySelector('[role=status]').textContent=e.message;btn.disabled=false;}};d.showModal();return d;}
 async function galleryCategory(action){const old=appGalleryCache.selectedAlbum;const school=activeSchoolContext();if(action!=='add'&&['All','General'].includes(old))throw Error('Choose a custom category first.');galleryDialog(action==='add'?'Add category':action==='rename'?'Rename category':'Delete category',action==='remove'?'<p>Photos will move to General, not be deleted.</p>':`<label>Category name<input name="name" required maxlength="45" value="${action==='rename'?escapeHtml(old):''}"></label>`,async f=>{const name=action==='remove'?'General':String(f.get('name')).trim();if(!name||name==='All'||(action!=='remove'&&galleryAlbums().some(x=>x.toLowerCase()===name.toLowerCase())))throw Error('Choose a new category name.');if(action!=='remove')await setDoc(doc(collection(db,'appGalleryCategories')),{schoolId:school,name});if(action!=='add'){for(const x of appGalleryCache.items.filter(x=>x.album===old))await updateDoc(doc(db,'appGalleryImages',x.id),{album:name});for(const c of appGalleryCache.categories.filter(c=>c.name===old))await deleteDoc(doc(db,'appGalleryCategories',c.id));}appGalleryCache.selectedAlbum=name;await loadAppGallery();renderAppCamera();});}
-async function galleryAction(action,key){const photos=appGalleryCache.items.filter(x=>x.schoolId===activeSchoolContext()&&(key==='bulk'?appGalleryCache.reportIds.has(x.id):x.id===key));if(!photos.length)throw Error('Select photos first.');if(action==='download'){downloadSelectedGalleryPhotos(photos);return;}if(action==='move'){const source=activeSchoolContext();const schools=allowedSchoolIds();const d=galleryDialog('Move photos',`<p>${photos.length} selected · Existing Huddle attachments stay in place.</p><label>Destination location<select name="school">${schools.map(id=>`<option value="${escapeHtml(id)}" ${id===source?'selected':''}>${escapeHtml(getSchoolNameById(id))}</option>`).join('')}</select></label><label>Category<select name="album">${galleryOptions()}</select></label>`,async f=>{const dest=String(f.get('school'));const album=String(f.get('album')||'General');if(!allowedSchoolIds().includes(dest)||!allowedSchoolIds().includes(source))throw Error('Location access required.');const results=await Promise.allSettled(photos.map(x=>updateDoc(doc(db,'appGalleryImages',x.id),{schoolId:dest,album})));results.forEach((r,i)=>{if(r.status==='fulfilled')appGalleryCache.reportIds.delete(photos[i].id);});await loadAppGallery();renderAppCamera();const failed=results.filter(r=>r.status==='rejected').length;if(failed)throw Error(`${failed} photo(s) could not be moved. Close and select the remaining photos to retry.`);showToast(`${photos.length} photo(s) moved to ${getSchoolNameById(dest)}.`);});const school=d.querySelector('[name=school]'),album=d.querySelector('[name=album]'),submit=d.querySelector('[type=submit]');submit.textContent='Move photos';let seq=0;school.onchange=async()=>{const token=++seq;submit.disabled=true;album.disabled=true;try{const dest=school.value;const cats=dest===source?appGalleryCache.categories:(await getDocs(query(collection(db,'appGalleryCategories'),where('schoolId','==',dest)))).docs.map(x=>x.data());if(token!==seq)return;album.innerHTML=[...new Set(['General',...cats.map(x=>x.name),...(dest===source?galleryAlbums().filter(x=>x!=='All'):[])])].map(x=>`<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');d.querySelector('[role=status]').textContent='';}catch(e){if(token!==seq)return;album.innerHTML='<option>General</option>';d.querySelector('[role=status]').textContent='Could not load categories; General is available.';}finally{if(token===seq){submit.disabled=false;album.disabled=false;}}};return;}if(action==='pdf'){const d=galleryDialog('Generate photo PDF',`<label>Title<input name="title" value="Photo report"></label>${photos.map((x,i)=>`<div class="vv-camera-pdf-row"><img src="${escapeHtml(x.dataUrl)}" alt="Photo ${i+1}"><label>Notes<textarea name="note${i}" rows="3"></textarea></label></div>`).join('')}`,async f=>{const w=window.open('','_blank');if(!w)throw Error('Allow pop-ups to save the PDF.');w.document.write(`<!doctype html><html><head><title>OVA Photo Report</title><style>@page{margin:10mm}body{font:12px Arial;color:#24312f}header{background:#2f6f63;color:white;padding:10px;border-bottom:3px solid #e7b85f}h1{font-size:19px;margin:4px 0}article{display:flex;gap:12px;border-bottom:1px solid #ddd;padding:8px 0;break-inside:avoid}img{width:36%;max-height:220px;object-fit:contain;align-self:flex-start}p{white-space:pre-wrap;overflow-wrap:anywhere;flex:1}</style></head><body><header>OAK VILLAGE ACADEMY · VILLAGE VIBES<h1>${escapeHtml(f.get('title'))}</h1></header>${photos.map((x,i)=>`<article><img src="${escapeHtml(x.dataUrl)}"><p>${escapeHtml(f.get('note'+i)||'')}</p></article>`).join('')}</body></html>`);w.document.close();await Promise.all([...w.document.images].map(i=>i.decode().catch(()=>{})));w.focus();w.print();});d.querySelector('[type=submit]').textContent='Save PDF';return;}if(action==='huddle'){if(state.session.accountType==='family')throw Error('Huddle access required.');state.currentView='huddle';await huddle.open(photos);return;}if(action==='delete'){const used=new Set();let incomplete=false;try{const hs=await getDocs(query(collection(db,'huddles'),where('members','array-contains',state.session.uid)));for(const h of hs.docs){const v=await getDocs(collection(db,'huddles',h.id,'visuals'));if(v.docs.some(d=>photos.some(x=>d.id===x.id||d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Huddle: '+h.data().title);}const ds=await getDocs(query(collection(db,'campusDiscussionImages'),where('schoolId','==',activeSchoolContext())));if(ds.docs.some(d=>photos.some(x=>d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Campus Cares discussion');}catch(e){incomplete=true;}galleryDialog('Delete photos?',`<p>Delete ${photos.length} gallery photo(s) permanently?</p>${used.size?`<strong>Used in:</strong><p>${escapeHtml([...used].join(' · '))}</p>`:''}<p>Existing copied attachments will remain. Other private Huddles cannot be checked.${incomplete?' Some reference checks failed.':''}</p>`,async()=>{for(const x of photos){await deleteDoc(doc(db,'appGalleryImages',x.id));appGalleryCache.reportIds.delete(x.id);}await loadAppGallery();renderAppCamera();showToast('Gallery photos deleted.');});}}
+async function galleryAction(action,key){if(action==="huddle"&&!canOpenTool(state.session,"huddle"))throw Error("The Huddle is not available for your role.");const photos=appGalleryCache.items.filter(x=>x.schoolId===activeSchoolContext()&&(key==='bulk'?appGalleryCache.reportIds.has(x.id):x.id===key));if(!photos.length)throw Error('Select photos first.');if(action==='download'){downloadSelectedGalleryPhotos(photos);return;}if(action==='move'){const source=activeSchoolContext();const schools=allowedSchoolIds();const d=galleryDialog('Move photos',`<p>${photos.length} selected · Existing Huddle attachments stay in place.</p><label>Destination location<select name="school">${schools.map(id=>`<option value="${escapeHtml(id)}" ${id===source?'selected':''}>${escapeHtml(getSchoolNameById(id))}</option>`).join('')}</select></label><label>Category<select name="album">${galleryOptions()}</select></label>`,async f=>{const dest=String(f.get('school'));const album=String(f.get('album')||'General');if(!allowedSchoolIds().includes(dest)||!allowedSchoolIds().includes(source))throw Error('Location access required.');const results=await Promise.allSettled(photos.map(x=>updateDoc(doc(db,'appGalleryImages',x.id),{schoolId:dest,album})));results.forEach((r,i)=>{if(r.status==='fulfilled')appGalleryCache.reportIds.delete(photos[i].id);});await loadAppGallery();renderAppCamera();const failed=results.filter(r=>r.status==='rejected').length;if(failed)throw Error(`${failed} photo(s) could not be moved. Close and select the remaining photos to retry.`);showToast(`${photos.length} photo(s) moved to ${getSchoolNameById(dest)}.`);});const school=d.querySelector('[name=school]'),album=d.querySelector('[name=album]'),submit=d.querySelector('[type=submit]');submit.textContent='Move photos';let seq=0;school.onchange=async()=>{const token=++seq;submit.disabled=true;album.disabled=true;try{const dest=school.value;const cats=dest===source?appGalleryCache.categories:(await getDocs(query(collection(db,'appGalleryCategories'),where('schoolId','==',dest)))).docs.map(x=>x.data());if(token!==seq)return;album.innerHTML=[...new Set(['General',...cats.map(x=>x.name),...(dest===source?galleryAlbums().filter(x=>x!=='All'):[])])].map(x=>`<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');d.querySelector('[role=status]').textContent='';}catch(e){if(token!==seq)return;album.innerHTML='<option>General</option>';d.querySelector('[role=status]').textContent='Could not load categories; General is available.';}finally{if(token===seq){submit.disabled=false;album.disabled=false;}}};return;}if(action==='pdf'){const d=galleryDialog('Generate photo PDF',`<label>Title<input name="title" value="Photo report"></label>${photos.map((x,i)=>`<div class="vv-camera-pdf-row"><img src="${escapeHtml(x.dataUrl)}" alt="Photo ${i+1}"><label>Notes<textarea name="note${i}" rows="3"></textarea></label></div>`).join('')}`,async f=>{const w=window.open('','_blank');if(!w)throw Error('Allow pop-ups to save the PDF.');w.document.write(`<!doctype html><html><head><title>OVA Photo Report</title><style>@page{margin:10mm}body{font:12px Arial;color:#24312f}header{background:#2f6f63;color:white;padding:10px;border-bottom:3px solid #e7b85f}h1{font-size:19px;margin:4px 0}article{display:flex;gap:12px;border-bottom:1px solid #ddd;padding:8px 0;break-inside:avoid}img{width:36%;max-height:220px;object-fit:contain;align-self:flex-start}p{white-space:pre-wrap;overflow-wrap:anywhere;flex:1}</style></head><body><header>OAK VILLAGE ACADEMY · VILLAGE VIBES<h1>${escapeHtml(f.get('title'))}</h1></header>${photos.map((x,i)=>`<article><img src="${escapeHtml(x.dataUrl)}"><p>${escapeHtml(f.get('note'+i)||'')}</p></article>`).join('')}</body></html>`);w.document.close();await Promise.all([...w.document.images].map(i=>i.decode().catch(()=>{})));w.focus();w.print();});d.querySelector('[type=submit]').textContent='Save PDF';return;}if(action==='huddle'){if(state.session.accountType==='family')throw Error('Huddle access required.');state.currentView='huddle';await huddle.open(photos);return;}if(action==='delete'){const used=new Set();let incomplete=false;try{const hs=await getDocs(query(collection(db,'huddles'),where('members','array-contains',state.session.uid)));for(const h of hs.docs){const v=await getDocs(collection(db,'huddles',h.id,'visuals'));if(v.docs.some(d=>photos.some(x=>d.id===x.id||d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Huddle: '+h.data().title);}const ds=await getDocs(query(collection(db,'campusDiscussionImages'),where('schoolId','==',activeSchoolContext())));if(ds.docs.some(d=>photos.some(x=>d.data().sourceGalleryId===x.id||d.data().dataUrl===x.dataUrl)))used.add('Campus Cares discussion');}catch(e){incomplete=true;}galleryDialog('Delete photos?',`<p>Delete ${photos.length} gallery photo(s) permanently?</p>${used.size?`<strong>Used in:</strong><p>${escapeHtml([...used].join(' · '))}</p>`:''}<p>Existing copied attachments will remain. Other private Huddles cannot be checked.${incomplete?' Some reference checks failed.':''}</p>`,async()=>{for(const x of photos){await deleteDoc(doc(db,'appGalleryImages',x.id));appGalleryCache.reportIds.delete(x.id);}await loadAppGallery();renderAppCamera();showToast('Gallery photos deleted.');});}}
 function renderGalleryTiles(picker=false) {
   const items=appGalleryCache.items.filter(x=>appGalleryCache.selectedAlbum==='All'||(x.album||'General')===appGalleryCache.selectedAlbum);
   return items.map(x=>`<article class="vv-gallery-tile ${!picker&&appGalleryCache.reportIds.has(x.id)?'vv-photo-selected':''}"><div class="vv-photo-frame"><img src="${escapeHtml(x.dataUrl)}" alt="Gallery photo" loading="lazy">${!picker?`<label class="vv-photo-select" title="Select photo"><input aria-label="Select photo" type="checkbox" data-gallery-report-select="${escapeHtml(x.id)}" ${appGalleryCache.reportIds.has(x.id)?'checked':''}></label>${appGalleryCache.huddleIds.has(x.id)?'<span class="vv-photo-huddle" title="Attached to a Huddle you can access"><img src="tool-logos/huddle.png" alt="Attached to Huddle"></span>':''}`:''}</div><div class="vv-gallery-tile-footer"><span class="vv-photo-category">${escapeHtml(x.album||'General')}</span>${picker?`<button type="button" class="small" data-gallery-use="${escapeHtml(x.id)}">Use Photo</button>`:`<details class="vv-photo-menu"><summary aria-label="Photo actions" title="Photo actions">⋯</summary><div class="vv-photo-menu-panel">${galleryActions(x.id)}</div></details>`}</div></article>`).join('')||'<p class="helper">No photos in this album.</p>';
@@ -10367,10 +10464,9 @@ $app.addEventListener("change", async (e) => {
       try {
         const compressedImage = await resizeToolImage(file);
         toolImageDrafts.set(toolKey, compressedImage);
-        showToast("Image ready. Click Save Tool Settings to publish it.");
-        renderSystemAdmin();
+        const form=e.target.closest("form");if(form){form.querySelector("[data-tool-artwork-preview]").innerHTML=toolArtworkPreview(compressedImage);form.querySelector("[data-tool-artwork-status]").textContent="Image ready. Save Tool Settings to publish.";}
       } catch (err) {
-        alert(err.message || "That image could not be processed. Please try a smaller image.");
+        const status=e.target.closest("form")?.querySelector("[data-tool-artwork-status]");if(status)status.textContent=err.message||"Image could not be processed." ;
       }
     }
     return;
@@ -10595,17 +10691,18 @@ $app.addEventListener("click", async (e) => {
       if(shortcut.toolId==="villageVoice") await refreshPrintablesData();
       if(shortcut.toolId==="coreChampion") await Promise.all([loadAllUsers(),loadCoreChampionRounds()]);
       if(shortcut.toolId==="curriculum") await openCurriculum();
-      state.currentView=shortcut.toolId;renderCurrentView();
-      const tab=[...document.querySelectorAll(".vv-content .nav-tabs button")].find(b=>Object.entries(b.dataset).some(([key,val])=>key.toLowerCase().endsWith("tab")&&val===shortcut.tabId));
+      state.currentView=shortcut.toolId;
+      if(shortcut.toolId==="music")await musicTool.open();else if(shortcut.toolId==="huddle")await huddle.open();else if(shortcut.toolId==="villageForms")await villageForms.open();else renderCurrentView();
+      const tab=[...document.querySelectorAll(FAVORITE_TAB_SELECTOR)].find(b=>favoriteTabKey(b)===shortcut.tabId);
       tab?.click();
     }
     return;
   }
   const tabShortcut=e.target.closest("[data-tab-shortcut]");
   if(tabShortcut){
+    if(!favoriteMode)return;
     addTabShortcut(tabShortcut.dataset.tabShortcut,tabShortcut.dataset.tabShortcutId,tabShortcut.dataset.tabShortcutLabel);
-    if(state.currentView==="campusCares")renderCampusCaresTool();
-    else {const saved=isTabShortcutSaved(tabShortcut.dataset.tabShortcut,tabShortcut.dataset.tabShortcutId);tabShortcut.textContent=saved?"★":"☆";tabShortcut.title=saved?"Remove home shortcut":"Add home shortcut";}
+    const saved=isTabShortcutSaved(tabShortcut.dataset.tabShortcut,tabShortcut.dataset.tabShortcutId);tabShortcut.textContent=saved?"★":"☆";tabShortcut.title=saved?"Remove home shortcut":"Add home shortcut";tabShortcut.setAttribute("aria-pressed",String(saved));tabShortcut.classList.toggle("is-saved",saved);
     return;
   }
   if (e.target.closest('[data-create-shortcut-folder]')){shortcutUi={...shortcutUi,menu:null,moving:null,rename:'folder-new',draft:''};const bar=document.querySelector('.vv-shortcut-heading');if(bar&&!bar.querySelector('[data-new-folder-name]'))bar.insertAdjacentHTML('beforeend',`<span class="vv-shortcut-folder-create"><input data-new-folder-name placeholder="Folder name" maxlength="60" aria-label="New folder name"><button type="button" data-save-new-folder title="Create folder">✓</button><button type="button" data-cancel-new-folder title="Cancel">×</button></span>`);bar?.querySelector('[data-new-folder-name]')?.focus();return;}
@@ -10796,6 +10893,8 @@ $app.addEventListener("click", async (e) => {
     }
     return;
   }
+  if(e.target.closest("[data-open-hidden-tools]")){openHiddenToolsDialog();return;}
+  if(e.target.closest("[data-favorite-mode]")){setFavoriteMode(!favoriteMode);return;}
   if (e.target.closest("[data-toggle-theme]")) { await withAppLoading("Switching theme...", async () => { toggleThemePreference(); renderCurrentView(); }); return; }
   if (e.target.closest("[data-toggle-notifications]")) { state.notificationsOpen = !state.notificationsOpen; renderCurrentView(); return; }
   if (e.target.closest("[data-clear-notifications]")) { await withAppLoading("Clearing notifications...", async () => { await Promise.all(state.notifications.filter(rolloutNotificationVisible).map(n => updateDoc(doc(db, "notifications", n.id), { clearedBy: arrayUnion(state.session.uid), readBy: arrayUnion(state.session.uid) }))); state.notificationsOpen = false; await loadNotifications(); renderCurrentView(); }); return; }
@@ -10815,6 +10914,11 @@ $app.addEventListener("click", async (e) => {
     else renderCurrentView();
     return;
   }
+  const removeToolImage=e.target.closest("[data-remove-tool-image]");
+  if(removeToolImage){if(!hasFullDevAccess(state.session))return;const key=removeToolImage.dataset.removeToolImage,form=removeToolImage.closest("form");toolImageDrafts.set(key,"");form.querySelector("[data-tool-artwork-preview]").innerHTML=toolArtworkPreview("");form.querySelector("[data-tool-artwork-status]").textContent="Image removed. Save Tool Settings to publish.";return;}
+  const saveAccess=e.target.closest("[data-save-tool-access]"),resetAccess=e.target.closest("[data-reset-tool-access]");
+  if(saveAccess||resetAccess){try{await saveToolAccess(saveAccess?.dataset.saveToolAccess||resetAccess.dataset.resetToolAccess,!!resetAccess);}catch(err){showToast(err.message||"Role access could not be saved.");}return;}
+  if(e.target.closest("[data-seed-tool-settings]")){if(!appToolsReady)await loadAppTools({retry:true});await initializeMissingToolSettings();renderCurrentView();return;}
   if (saveToolConfigKey) { await withAppLoading("Saving tool settings...", async () => { await saveToolConfig(saveToolConfigKey); renderSystemAdmin(); }); return; }
   if (e.target.closest("[data-campus-open-menu]")) { e.target.closest(".home-tool-wrap")?.classList.toggle("menu-open"); return; }
   const campusOpenMode = e.target.closest("[data-campus-open-mode]")?.dataset.campusOpenMode;
@@ -11583,7 +11687,6 @@ $app.addEventListener("input", (e) => {
   const photoControl = e.target.closest("[data-photo-control]")?.dataset.photoControl;
   if (photoControl) { applyPhotoControl(photoControl, e.target.value); return; }
 
-  if (e.target.matches("[data-home-tool-search]")) { state.homeToolSearch = e.target.value; const pos=e.target.selectionStart; renderHome(); const searchBox=document.querySelector("[data-home-tool-search]"); if(searchBox){searchBox.focus();searchBox.setSelectionRange(pos,pos);} return; }
   if (e.target.matches("[data-money-input]")) {
     e.target.value = String(e.target.value || "").replace(/[^0-9.]/g, "");
   }
@@ -11701,7 +11804,6 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 $app.addEventListener("blur", (e) => {
-  if (e.target.matches("[data-home-tool-search]")) { state.homeToolSearch = e.target.value; const pos=e.target.selectionStart; renderHome(); const searchBox=document.querySelector("[data-home-tool-search]"); if(searchBox){searchBox.focus();searchBox.setSelectionRange(pos,pos);} return; }
   if (e.target.matches("[data-money-input]")) {
     formatMoneyInput(e.target);
     updateMoneyRequestAddButtons();
@@ -12492,33 +12594,40 @@ document.addEventListener("keydown",event=>{
 });
 
 
-// v285: decorate tab navigation consistently throughout the tool workspace.
-// Only actual tab controls receive stars; home tool cards retain pin/hide only.
+// Favorites mode is intentionally ephemeral and off by default.
+let favoriteMode=false;
+function favoriteModeButton(){return `<button type="button" class="secondary vv-favorite-mode ${favoriteMode?"is-on":""}" data-favorite-mode aria-pressed="${favoriteMode}" title="Toggle tab shortcut editing"><span aria-hidden="true">${favoriteMode?"★":"☆"}</span> <span>Save favorites</span><small>${favoriteMode?"On":"Off"}</small></button>`;}
+let favoriteFeedbackTimer;
+function favoriteFeedback(message){
+  if(!document.querySelector(".vv-favorite-feedback")){const el=document.createElement("div");el.className="vv-favorite-feedback";el.setAttribute("role","status");document.body.append(el);}
+  const el=document.querySelector(".vv-favorite-feedback");el.textContent=message;clearTimeout(favoriteFeedbackTimer);favoriteFeedbackTimer=setTimeout(()=>el.remove(),2500);
+}
+function setFavoriteMode(on){
+  favoriteMode=!!on;
+  document.querySelectorAll("[data-favorite-mode]").forEach(btn=>{btn.setAttribute("aria-pressed",String(favoriteMode));btn.classList.toggle("is-on",favoriteMode);btn.querySelector("span").textContent=favoriteMode?"★":"☆";btn.querySelector("small").textContent=favoriteMode?"On":"Off";});
+  if(favoriteMode){decorateToolTabShortcuts();favoriteObserver.observe($app,{childList:true,subtree:true});}
+  else{favoriteObserver.disconnect();document.querySelectorAll(".vv-shortcut-tab").forEach(wrap=>{const tab=wrap.querySelector("button:not([data-tab-shortcut])");if(tab)wrap.replaceWith(tab);});}
+}
+const FAVORITE_TAB_SELECTOR=".vv-content .nav-tabs button,.vv-content .mu-tabs button,.vv-content .vf-tabs button";
+function favoriteTabKey(button){
+  const d=button.dataset;
+  if(d.tabShortcut)return "";
+  if(d.mu==="tab")return d.id||"";
+  if(d.hAction)return ["open","archive","reports"].includes(d.hAction)?d.hAction:"";
+  return Object.entries(d).find(([key,val])=>key.toLowerCase().endsWith("tab")&&val)?.[1]||"";
+}
 function decorateToolTabShortcuts(){
-  if(!state.session || !state.currentView || ["home","landing","profile"].includes(state.currentView))return;
-  document.querySelectorAll(".vv-content .nav-tabs button:not([data-tab-shortcut]):not(.vv-shortcut-tab-star)").forEach(button=>{
+  if(!favoriteMode||!state.session||!TOOL_BY_ID.has(state.currentView))return;
+  document.querySelectorAll(FAVORITE_TAB_SELECTOR).forEach(button=>{
     if(button.closest(".vv-shortcut-tab"))return;
-    const entry=Object.entries(button.dataset).find(([key,val])=>key.toLowerCase().endsWith("tab") && val);
-    if(!entry)return;
-    const tabId=entry[1], toolId=state.currentView;
-    const label=button.textContent.trim();
-    if(!label || !tabId)return;
-    const star=document.createElement("button");star.type="button";
-    star.className="vv-shortcut-tab-star";
-    star.dataset.tabShortcut=toolId;star.dataset.tabShortcutId=tabId;star.dataset.tabShortcutLabel=label;
-    const saved=isTabShortcutSaved(toolId,tabId);
-    star.textContent=saved?"★":"☆";star.title=saved?"Remove home shortcut":"Add home shortcut";
-    star.setAttribute("aria-label",`${saved?"Remove":"Add"} shortcut for ${label}`);
-    const wrap=document.createElement("span");wrap.className="vv-shortcut-tab";
-    button.parentNode.insertBefore(wrap,button);wrap.append(button,star);
+    const tabId=favoriteTabKey(button),toolId=state.currentView,label=button.textContent.trim();if(!label||!tabId)return;
+    const star=document.createElement("button"),saved=isTabShortcutSaved(toolId,tabId);star.type="button";star.className="vv-shortcut-tab-star"+(saved?" is-saved":"");
+    star.dataset.tabShortcut=toolId;star.dataset.tabShortcutId=tabId;star.dataset.tabShortcutLabel=label;star.textContent=saved?"★":"☆";star.title=saved?"Remove home shortcut":"Add home shortcut";
+    star.setAttribute("aria-pressed",String(saved));star.setAttribute("aria-label",`${saved?"Remove":"Add"} shortcut for ${label}`);
+    const wrap=document.createElement("span");wrap.className="vv-shortcut-tab";button.parentNode.insertBefore(wrap,button);wrap.append(button,star);
   });
 }
-let vvShortcutDecorating=false;
-new MutationObserver(()=>{
-  if(vvShortcutDecorating)return;
-  vvShortcutDecorating=true;
-  try{decorateToolTabShortcuts();}finally{vvShortcutDecorating=false;}
-}).observe($app,{childList:true,subtree:true});
+const favoriteObserver=new MutationObserver(()=>{if(favoriteMode)decorateToolTabShortcuts();});
 
 $app.addEventListener('keydown',e=>{if(e.target.matches('[data-shortcut-rename-input]')){if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();if(e.key==='Enter'&&shortcutUi.draft.trim())renameShortcut(shortcutUi.rename,shortcutUi.draft);shortcutUi.rename=null;updateShortcutBar();}}if(e.target.matches('[data-new-folder-name]')&&e.key==='Enter'){e.preventDefault();document.querySelector('[data-save-new-folder]')?.click();}});
 let vvShortcutDrag=null;
